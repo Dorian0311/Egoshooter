@@ -208,6 +208,12 @@ app.use((req, res, next) => {
   next();
 });
 const accounts=new Accounts(process.env.SHOOTER_ACCOUNTS_DB??(process.env.NODE_ENV==='test'?':memory:':resolve('data/users.sqlite')));
+// Only this existing deployment has requested a one-time grant. Never trust a request header.
+const gameOrigin='https://antigravity.eidolf.de';
+const configuredGame=process.env.SHOOTER_PUBLIC_URL?.replace(/\/+$/,'').toLowerCase();
+if(process.env.NODE_ENV==='production'&&(configuredGame
+  ? configuredGame===gameOrigin+'/game'||configuredGame===gameOrigin
+  : origins.some(origin=>origin.trim().toLowerCase()===gameOrigin)))accounts.migratePasswordAdmin();
 app.use('/account',accountRoutes(accounts));
 app.get('/rooms',async(req,res)=>{
  try{await identity(req.headers.authorization?.replace(/^Bearer /,''));res.setHeader('Cache-Control','no-store');res.json({rooms:[...liveRooms.values()].filter(r=>!r.training&&['waiting','playing'].includes(r.game.state.phase)).map(r=>({code:r.game.state.roomCode,mapId:r.game.state.mapId,phase:r.game.state.phase,players:r.game.state.players.filter(p=>!p.departed).length,capacity:8,joinable:r.game.state.players.filter(p=>!p.departed).length<8,host:r.game.player(r.game.state.host)?.name??'Spieler'}))});}catch{res.sendStatus(401);}

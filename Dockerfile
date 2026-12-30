@@ -26,6 +26,7 @@ COPY --from=dependencies /app/node_modules ./node_modules
 COPY package*.json ./
 COPY server ./server
 COPY shared ./shared
+COPY spieler-reset.cjs ./
 RUN mkdir -p /app/data && chown node:node /app/data
 USER node
 EXPOSE 2567

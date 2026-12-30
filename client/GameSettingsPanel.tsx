@@ -1,12 +1,19 @@
+import {AccountAdmin} from './AccountAdmin';
 import React,{useEffect,useRef,useState} from 'react';
 import {defaultSettings,goreLevels,validBinding,type Action,type GameSettings} from './gameSettings';
 import {graphicsPresets,type GraphicsQuality} from './graphicsSettings';
 const labels:Record<Action,string>={forward:'Vorwärts',back:'Rückwärts',left:'Links',right:'Rechts',jump:'Springen',reload:'Nachladen',sprint:'Sprint',crouch:'Ducken',prone:'Kriechen (halten)',rocket:'Stielrakete starten',strike:'Nahkampfschlag',salvo:'Doppelschuss (Guss 13)',interact:'Benutzen',throwStar:'Wurfstern werfen',bandage:'Medkit verwenden',weapon1:'Waffenplatz 1',weapon2:'Waffenplatz 2',weapon3:'Waffenplatz 3',weapon4:'Waffenplatz 4',weapon5:'Waffenplatz 5'};
-export function GameSettingsPanel({value,onChange,onClose,graphics,onLeave}:{value:GameSettings;onChange:(value:GameSettings)=>void;onClose:()=>void;onLeave?:()=>void;graphics?:{value:GraphicsQuality;onChange:(value:GraphicsQuality)=>void}}){
+export function GameSettingsPanel({value,onChange,onClose,graphics,onLeave,adminName}:{adminName?:string;value:GameSettings;onChange:(value:GameSettings)=>void;onClose:()=>void;onLeave?:()=>void;graphics?:{value:GraphicsQuality;onChange:(value:GraphicsQuality)=>void}}){
   const dialog=useRef<HTMLDialogElement>(null),[notice,setNotice]=useState('');
+  const [accountsOpen,setAccountsOpen]=useState(false);
+  const managing=!!adminName&&accountsOpen;
   useEffect(()=>{dialog.current?.showModal();return()=>dialog.current?.close();},[]);
   return <dialog className="game-settings" ref={dialog} onCancel={onClose} aria-labelledby="settings-title">
-    <div className="settings-heading"><h2 id="settings-title">Dein Spielgefühl</h2><button onClick={onClose} aria-label="Einstellungen schließen">×</button></div>
+    <div className="settings-heading"><h2 id="settings-title">{managing?'Spielerverwaltung':'Dein Spielgefühl'}</h2><button onClick={onClose} aria-label="Einstellungen schließen">×</button></div>
+    {adminName&&<button className="settings-admin-tab" aria-pressed={managing} onClick={()=>setAccountsOpen(!accountsOpen)}>
+      {managing?'← Spieleinstellungen':'Spielerverwaltung'}
+    </button>}
+    {adminName&&managing?<AccountAdmin adminName={adminName}/>:<>
     <p>Änderungen werden automatisch gespeichert. Das Multiplayer-Spiel läuft weiter.</p>
     {graphics&&<label className="settings-sprint">Grafikqualität<select aria-label="Grafikqualität" value={graphics.value} onChange={e=>graphics.onChange(e.target.value as GraphicsQuality)}>{(Object.keys(graphicsPresets) as GraphicsQuality[]).map(key=><option key={key} value={key}>{graphicsPresets[key].label}</option>)}</select></label>}
     {graphics?.value==='uhd'&&<p>Feste Renderauflösung bis 3840 × 2160. Kleine Fenster nutzen Supersampling. Bei niedriger Bildrate kannst du auf „Ultra“ oder „Auto“ wechseln.</p>}
@@ -26,5 +33,6 @@ export function GameSettingsPanel({value,onChange,onClose,graphics,onLeave}:{val
       setNotice('');onChange({...value,bindings:{...value.bindings,[action]:e.code}});
     }}/></label>)}</div><p role="status">{notice}</p>
     <div className="settings-heading"><button onClick={()=>{onChange({...defaultSettings,bindings:{...defaultSettings.bindings}});setNotice('Standardwerte wiederhergestellt.');}}>Zurücksetzen</button><button onClick={onClose}>Fertig</button></div>
+    </>}
   </dialog>;
 }

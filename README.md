@@ -323,6 +323,47 @@ Platz kann auch im laufenden Gefecht belegt werden; neue Spieler erhalten drei
 Sekunden Einstiegsschutz. Die kompakte Figurenauswahl öffnet sich erst beim
 Erstellen oder Beitreten. Tests: `node --import tsx tests/accounts-network.ts`.
 
+### Spielerpasswort zurücksetzen
+
+Das reguläre Update von Web- und Spielserver reicht aus. Das bestehende
+Volume `shooter-users` bleibt eingebunden. Auf der Produktionsinstanz
+`antigravity.eidolf.de` verknüpft der Spielserver beim ersten Start die
+Passwortverwaltung mit der vorhandenen ID von `dorian`. Berücksichtigt wird nur
+das bis zum 30.12.2026 um 16:03:34 UTC angelegte Profil. Neue Registrierungen
+und andere Installationen bekommen keine automatischen Adminrechte.
+Bei der Freischaltung werden die bisherigen Sitzungen dieses Kontos beendet.
+
+1. Als Dorian neu anmelden und **Einstellungen → Spielerverwaltung** öffnen.
+2. Identität prüfen, Spielerprofil auswählen und mit dem eigenen Spielpasswort
+   **Code erstellen** bestätigen. Den Code einmalig kopieren und privat weitergeben.
+3. Der Spieler wählt **Passwort vergessen?** im Anmeldefenster, gibt seinen
+   Spielernamen, den Code und zweimal sein neues Passwort ein und meldet sich an.
+
+Der Code ist 15 Minuten gültig. Ein neuer Code ersetzt den alten. Über
+**Widerrufen** lässt sich ein noch aktiver Code sperren. Der Reset erhält
+die Spieler-ID und beendet die Anmeldesitzungen des betroffenen Kontos.
+
+#### Optionaler Zugriff über die Serverkonsole
+
+Bei Bedarf kann der Betreiber im Container `game` über die Portainer-Konsole
+(`/bin/sh`) einen [Einmalcode erzeugen](portainer-befehl.txt).
+`node /app/spieler-reset.cjs --admin NAME` und `--remove-admin NAME` vergeben
+bzw. entziehen die Berechtigung für ein geprüftes Profil. Über das
+Anmeldefenster lassen sich keine Adminrechte vergeben.
+
+Für ältere Images ohne Einmalcodes kann der Betreiber das [Reset-Skript](spieler-reset.cjs)
+im Compose-Verzeichnis ohne Neustart für einen direkten Reset verwenden.
+
+```sh
+docker compose cp ./spieler-reset.cjs game:/tmp/spieler-reset.cjs
+docker compose exec game node /tmp/spieler-reset.cjs
+```
+
+Dazu Spielername und Konto-ID abgleichen, mit `RESET` bestätigen und das
+Passwort zweimal verdeckt eingeben. Nur dieser direkte Konsolenreset erstellt
+vorab eine SQLite-Sicherung neben der Kontodatenbank. Sie enthält alle Profile
+und muss vor unbefugtem Zugriff geschützt bleiben.
+
 ## Umgebung und Bewegung
 
 Neue CC0-Fassadenmodule mit PBR-Texturen, flache Militärdächer mit Aufbauten,
