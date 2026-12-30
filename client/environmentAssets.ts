@@ -27,7 +27,8 @@ function disposeSource(root:T.Object3D){
  * Entrances, side firing windows, doors, stairs and their collision stay open. */
 export function loadEnvironmentUpgrade(scene:T.Scene,world:World,renderer:T.WebGLRenderer){
  const loader=new GLTFLoader(),sources:T.Group[]=[],root=new T.Group();root.name='imported-environment';root.matrixAutoUpdate=false;scene.add(root);let disposed=false;
- const architecture=world.id==='storm'?createCoastalArchitecture(world.buildings):createPeriodArchitecture(world);
+ const foundry=world.id==='foundry';
+ const architecture=foundry?new T.Group():world.id==='storm'?createCoastalArchitecture(world.buildings):createPeriodArchitecture(world);
  const quarter=world.id==='cologne'||world.id==='frontline'?createPeriodQuarter(world.id):undefined;
  if(quarter)architecture.add(quarter);
  root.add(architecture);sources.push(architecture);
@@ -35,7 +36,7 @@ export function loadEnvironmentUpgrade(scene:T.Scene,world:World,renderer:T.WebG
  const frontlineFoliage:T.InstancedMesh[]=[];
  const bakedPlaster:T.Mesh[]=[];
  let visibilityDirty=true,appliedQuality:GraphicsQuality|undefined;
- const multiDraw=(world.id==='storm'||world.id==='frontline')&&renderer.extensions.has('WEBGL_multi_draw');
+ const multiDraw=(foundry||world.id==='storm'||world.id==='frontline')&&renderer.extensions.has('WEBGL_multi_draw');
  const markDetails=(from:number)=>{
   if(world.id!=='storm')return;
   for(let i=from;i<root.children.length;i++){
@@ -67,7 +68,7 @@ export function loadEnvironmentUpgrade(scene:T.Scene,world:World,renderer:T.WebG
    root.add(model);
   }).catch(error=>console.warn('Coastal cliff scan unavailable:',error)));
  }
- const packs=world.id==='storm'?['modular_factory_facade']:world.id==='frontline'?['modular_factory_facade','modular_urban_apartments_facade']:['modular_urban_apartments_facade'];
+ const packs=world.id==='storm'||foundry?['modular_factory_facade']:world.id==='frontline'?['modular_factory_facade','modular_urban_apartments_facade']:['modular_urban_apartments_facade'];
  for(const pack of packs){
   const apartment=pack==='modular_urban_apartments_facade';
   const glassName=apartment?'modular_urban_apartments_facade_glass':'modular_factory_facade_windows_glass';
@@ -77,7 +78,7 @@ export function loadEnvironmentUpgrade(scene:T.Scene,world:World,renderer:T.WebG
    if(disposed){disposeSource(model);return;}sources.push(model);configure(model);
    const placements=new Map<string,T.Matrix4[]>();
    for(const [index,b]of world.buildings.entries()){
-    const factory=world.id==='storm'||world.id==='frontline'&&index%3===1;
+    const factory=foundry||world.id==='storm'||world.id==='frontline'&&index%3===1;
     if(factory!==(pack==='modular_factory_facade'))continue;
     for(const side of [-1,1])for(let row=0;row<(b.upper?2:1);row++)for(const [col,x]of [-7.25,-3.75,3.75,7.25].entries()){
      const variant=(index+col+row)%4===0?'solid':(index+col)%2?'small':'large';
@@ -90,7 +91,7 @@ export function loadEnvironmentUpgrade(scene:T.Scene,world:World,renderer:T.WebG
    const first=root.children.length;
    const modules=Array.from(placements,([variant,matrices])=>({part:model.getObjectByName(variant),matrices}))
     .filter((module):module is {part:T.Object3D;matrices:T.Matrix4[]}=>module.part!==undefined);
-   if(world.id==='storm'&&pack==='modular_factory_facade'){
+   if((world.id==='storm'||foundry)&&pack==='modular_factory_facade'){
     for(const {part} of modules)addFactoryGlazing(part);
    }
    const cellSize=48;
@@ -182,7 +183,7 @@ export function loadEnvironmentUpgrade(scene:T.Scene,world:World,renderer:T.WebG
    if(visibilityDirty||qualityChanged){
     const useFacadeBatches=world.id==='frontline'?quality==='performance':!distanceLimited;
     for(const facade of detailedFacades)facade.visible=useFacadeBatches;
-    if(world.id==='frontline')for(const facade of compactFacades)facade.visible=!useFacadeBatches;
+    if(foundry||world.id==='frontline')for(const facade of compactFacades)facade.visible=!useFacadeBatches;
    }else if(!distanceLimited){
     return;
    }

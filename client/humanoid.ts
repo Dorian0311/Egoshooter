@@ -1,13 +1,28 @@
 import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {batchWeaponMeshes} from './batchWeaponMeshes';
 import {bootGroundContact} from './bootGroundContact';
+import {isFieldUniform,loadFieldActor,fieldRig,type FieldData} from './fieldActors';
+import {createFallMotion} from './fallMotion';
+import {createCrawlMotion} from './crawlMotion';
+import {createProneRest} from './crawlRest';
+import {foundryDrape,jacketMaterial,shadeWorkwear,tailorWorkwear} from './foundryDrape';
+import {dressFoundryFighter,foundryCollar,foundryEyes,foundryGaze,foundryHair,foundryMotion,foundryPosture,foundryVariant,prepareFoundryHair,sculptFoundryBody,tintWorkwear} from './foundryFighter';
 import {createCharacterMotion,loadMotionLibrary,type MotionLibrary} from './characterMotion';
+import {millBearing,millSpine} from './millStance';
+import {MillBone} from './millBone';
+import {fitWorkCuffs,joinGloveNormals} from './millGloves';
+import {refineContours} from './millContours';
+import {fitMouth} from './mouthGeometry';
 import {isBonusId,loadBonusCharacter,createBonusCharacter,type BonusCharacterData} from './bonusCharacters';
 import {defaultUniform,uniforms,type UniformId} from '../shared/uniforms.ts';
 import * as T from 'three';
 import {matchingBodyDistance,type BodyDistanceAsset} from './bodyDistance';
 import type {Player} from '../shared/game.ts';
+import {isCrawling} from '../shared/injuries';
 import type {MapId} from '../shared/world.ts';
+import {isTimeTravel} from '../shared/combatMaps';
+import {dressFieldRig,periodDetail} from './periodDetail';
+import {alpineBadge,coatScarf,fieldCuffs,fieldHeadwear,fieldJacket,fitPeriodSleeves} from './periodTailoring';
 import {createActorEquipment,rigArm} from './actorEquipment';
 import {applyActionPose} from './actionPose';
 import {createCivilianAppearance,tailorCivilian} from './civilianAppearance';
@@ -15,6 +30,7 @@ import {loadCivilianCharacter,createCivilianCharacter,type CivilianCharacterData
 type Joint={name:string;parent:number;head:number[];tail:number[]};
 type CoatPiece={name:string;positions:number[];normal:number[];uv:number[];indices:number[]|null;skinIndex:number[];skinWeight:number[];albedo:string;normalMap:string};
 let coatSource:Promise<CoatPiece[]>|null=null;
+let workwearSource:Promise<CoatPiece[]>|null=null;
 const coatTextureCache=new Map<string,{texture:T.Texture;refs:number}>();
 function acquireCoatTexture(file:string,color:boolean){let entry=coatTextureCache.get(file);if(!entry){const texture=new T.TextureLoader().load('/shooter/characters/greatcoat/'+file);if(color)texture.colorSpace=T.SRGBColorSpace;texture.anisotropy=4;entry={texture,refs:0};coatTextureCache.set(file,entry);}entry.refs++;return entry.texture;}
 function releaseCoatTexture(texture:T.Texture){for(const [file,entry]of coatTextureCache)if(entry.texture===texture){if(--entry.refs===0){texture.dispose();coatTextureCache.delete(file);}break;}}
@@ -29,11 +45,16 @@ function surfaceImage(file:string){
  }
  return pending;
 }
-function acquireSurface(image:HTMLImageElement|undefined){
+function acquireSurface(image:HTMLImageElement|undefined,linear=false){
  if(!image)return undefined;
  let entry=surfaceTextures.get(image);
  if(!entry){
-  const texture=new T.Texture(image);texture.colorSpace=T.SRGBColorSpace;texture.anisotropy=4;texture.needsUpdate=true;
+  const texture=new T.Texture(image);
+  if(linear){
+   texture.wrapS=texture.wrapT=T.RepeatWrapping;
+   texture.name='period-detail-4k';
+  }else texture.colorSpace=T.SRGBColorSpace;
+  texture.anisotropy=4;texture.needsUpdate=true;
   entry={texture,users:0};surfaceTextures.set(image,entry);
  }
  entry.users++;
@@ -45,7 +66,7 @@ function releaseSurface(image:HTMLImageElement|undefined){
  if(entry&&--entry.users===0){entry.texture.dispose();surfaceTextures.delete(image);}
 }
 
-type HumanData={bodyDistance?:BodyDistanceAsset;coat?:CoatPiece[];positions:number[];uv:number[];indices:number[];skinIndex:number[];skinWeight:number[];categories:number[];bones:Joint[];skinImage?:HTMLImageElement;clothImage?:HTMLImageElement;motion?:MotionLibrary};
+type HumanData={bodyDistance?:BodyDistanceAsset;coat?:CoatPiece[];positions:number[];uv:number[];indices:number[];skinIndex:number[];skinWeight:number[];categories:number[];bones:Joint[];faceImage?:HTMLImageElement;skinImage?:HTMLImageElement;clothImage?:HTMLImageElement;motion?:MotionLibrary};
 const fieldFit=new WeakMap<number[],number[]>();
 function fitFieldUniform(data:HumanData){
  const existing=fieldFit.get(data.positions);
@@ -83,6 +104,9 @@ function fitFieldUniform(data:HumanData){
 // Normal and greatcoat cuts use different triangles and therefore different surface normals.
 const fieldBodies=new WeakMap<number[],T.BufferGeometry>();
 const coatBodies=new WeakMap<number[],T.BufferGeometry>();
+const foundryBodies=Array.from({length:6},()=>new WeakMap<number[],T.BufferGeometry>());
+const workwear=Array.from({length:6},()=>new WeakMap<CoatPiece,T.BufferGeometry>());
+const periodBodies=Array.from({length:6},()=>new WeakMap<number[],T.BufferGeometry>());
 
 function actorBodyGeometry(template:T.BufferGeometry){
  const geometry=new T.BufferGeometry();
@@ -91,16 +115,16 @@ function actorBodyGeometry(template:T.BufferGeometry){
  for(const [name,attribute] of Object.entries(template.attributes)){
   geometry.setAttribute(name,new T.BufferAttribute(attribute.array,attribute.itemSize,attribute.normalized));
  }
- geometry.setIndex(template.index!.clone());
+ if(template.index)geometry.setIndex(template.index.clone());
  for(const group of template.groups)geometry.addGroup(group.start,group.count,group.materialIndex);
  return geometry;
 }
 
-function createBodyMesh(data:HumanData,civilian:boolean,materials:T.Material[]){
- const cache=data.coat?coatBodies:fieldBodies;
+function createBodyMesh(data:HumanData,civilian:boolean,materials:T.Material[],foundry:boolean,variant:number,period:boolean){
+ const cache=foundry||period?(foundry?foundryBodies:periodBodies)[variant+(data.coat?3:0)]:data.coat?coatBodies:fieldBodies;
  const cached=civilian?undefined:cache.get(data.indices);
  if(cached)return new T.SkinnedMesh(actorBodyGeometry(cached),materials);
- const geometry=new T.BufferGeometry(),positions=civilian?data.positions.slice():fitFieldUniform(data);
+ const geometry=new T.BufferGeometry(),positions=civilian||foundry&&data.coat?data.positions.slice():fitFieldUniform(data);
  if(civilian)tailorCivilian(positions,data.categories,data.bones);
  geometry.setAttribute('position',new T.Float32BufferAttribute(positions,3));
  geometry.setAttribute('uv',new T.Float32BufferAttribute(data.uv,2));
@@ -109,6 +133,7 @@ function createBodyMesh(data:HumanData,civilian:boolean,materials:T.Material[]){
  const ordered:number[][]=civilian?[[],[],[],[]]:[[],[],[]];
  function collarVertex(v:number){
   const y=data.positions[v*3+1];
+  if(foundry||period)return y>1.41&&Math.abs(data.positions[v*3])<(period&&y<1.53?.075:.115)||Math.abs(data.positions[v*3])>.405&&y>.9;
   return y>1.40&&(y>1.62||Math.abs(data.positions[v*3])<.085);
  }
  for(let i=0;i<data.indices.length;i+=3){
@@ -117,14 +142,28 @@ function createBodyMesh(data:HumanData,civilian:boolean,materials:T.Material[]){
   const ca=data.categories[a],cb=data.categories[b],cc=data.categories[c];
   const majority=ca===cb||ca===cc?ca:cb===cc?cb:0;
   let category=data.coat?1:majority===1||majority===2?majority:0;
+  if(period&&!data.coat&&category===0){
+   const y=(positions[3*a+1]+positions[3*b+1]+positions[3*c+1])/3;
+   const x=Math.abs(positions[3*a]+positions[3*b]+positions[3*c])/3;
+   const z=(positions[3*a+2]+positions[3*b+2]+positions[3*c+2])/3;
+   const wrist=.51*(x-.497)-.48*(y-1.101)-.72*(z+.211);
+   if(y>1.49&&x<(y<1.526?.067:.094)||y<1.24&&x>.37&&wrist>-.035)category=1;
+  }
   if(category===2&&(!civilian||Math.max(data.positions[a*3+1],data.positions[b*3+1],data.positions[c*3+1])<.09))continue;
   if(civilian&&category===0&&(data.positions[a*3+1]+data.positions[b*3+1]+data.positions[c*3+1])/3<.965)category=3;
   ordered[category].push(a,b,c);
  }
  geometry.setIndex(ordered.flat());
+ if(foundry||period)sculptFoundryBody(geometry,data.categories,variant,data.bones,period);
+ if(period)fitPeriodSleeves(geometry,data.categories);
  let start=0;
  for(const [i,triangles] of ordered.entries()){if(!triangles.length)continue;geometry.addGroup(start,triangles.length,i);start+=triangles.length;}
  geometry.computeVertexNormals();
+ if(foundry||period)joinGloveNormals(geometry);
+ const scalp=foundry&&data.coat?geometry.index:null;
+ if(foundry&&data.coat)refineContours(geometry,data.bones);
+ if(foundry||period)fitMouth(geometry,data.bones);
+ if(scalp)prepareFoundryHair(geometry,data.bones.find(b=>b.name==='head')!.head,variant,scalp);
  const mesh=new T.SkinnedMesh(geometry,materials);mesh.normalizeSkinWeights();
  if(!civilian){cache.set(data.indices,geometry);mesh.geometry=actorBodyGeometry(geometry);}
  return mesh;
@@ -143,16 +182,38 @@ function loadBaseHuman(){
   return data;
  }).catch(error=>{source=null;throw error;});
 }
-export async function loadHuman(uniformId?:UniformId,civilian=false){
+function detailedUniform(map?:MapId,id?:UniformId){
+ return !!map&&(isTimeTravel(map)||map==='foundry'&&isFieldUniform(id))&&!id?.startsWith('foundry-');
+}
+export async function loadHuman(uniformId?:UniformId,civilian=false,map?:MapId){
  if(civilian)return loadCivilianCharacter();
  if(uniformId&&isBonusId(uniformId))return loadBonusCharacter(uniformId);
+ const detail=detailedUniform(map,uniformId)?surfaceImage('period-detail-4k.webp').catch(error=>{
+  console.warn('Oberflächendetails der Zeitreise konnten nicht geladen werden.',error);
+  return undefined;
+ }):undefined;
+ if(isFieldUniform(uniformId)){
+  try{
+   const field=await loadFieldActor(uniformId);
+   return detail?{...field,periodImage:await detail}:field;
+  }
+  catch(error){console.warn('Felduniform konnte nicht geladen werden, verwende Ersatzmodell.',error);}
+ }
  const island=uniformId==='task-olive'||uniformId==='task-sand';
- const [base,skinImage,cloth]=await Promise.all([
+ const [base,skinImage,cloth,faceImage]=await Promise.all([
   loadBaseHuman(),
   island?surfaceImage(uniformId+'-skin.webp').catch(()=>surfaceImage('skin.png')):surfaceImage('skin.png'),
-  uniformId==='de-greatcoat'?undefined:surfaceImage(island?'island-cloth.webp':'field-cloth.webp').catch(()=>undefined),
+  uniformId==='de-greatcoat'||uniformId?.startsWith('foundry-')?undefined:surfaceImage(island?'island-cloth.webp':'field-cloth.webp').catch(()=>undefined),
+  uniformId&&!island?surfaceImage('foundry-faces.png').catch(()=>undefined):undefined,
  ]);
- const data={...base,skinImage};
+ const data={...base,skinImage,faceImage,periodImage:await detail};
+ if(uniformId?.startsWith('foundry-')){
+  workwearSource??=fetch('/shooter/characters/greatcoat/foundry.json').then(r=>{
+   if(!r.ok)throw Error('Arbeitskleidung konnte nicht geladen werden');
+   return r.json() as Promise<CoatPiece[]>;
+  }).catch(error=>{workwearSource=null;throw error;});
+  return {...data,coat:await workwearSource};
+ }
  if(uniformId!=='de-greatcoat')return {...data,clothImage:cloth};
  coatSource??=fetch('/shooter/characters/greatcoat/rigged.json').then(r=>{if(!r.ok)throw Error('Mantelmodell konnte nicht geladen werden');return r.json() as Promise<CoatPiece[]>;}).catch(e=>{coatSource=null;throw e;});
  return {...data,coat:await coatSource};
@@ -169,33 +230,85 @@ function loadHelmet(){
  }).catch(error=>{helmetSource=undefined;throw error;});
  return helmetSource;
 }
-export function createHuman(data:HumanData|BonusCharacterData|CivilianCharacterData,team:'de'|'fr',map:MapId,uniform:T.MeshStandardMaterial,uniformId:UniformId=defaultUniform(team,map),civilian=false,residentId?:string,purpose:'actor'|'remains'='actor'){
+export function createHuman(data:(HumanData|BonusCharacterData|CivilianCharacterData|FieldData)&{periodImage?:HTMLImageElement},team:'de'|'fr',map:MapId,uniform:T.MeshStandardMaterial,uniformId:UniformId=defaultUniform(team,map),civilian=false,residentId?:string,purpose:'actor'|'remains'='actor'){
  if('civilian' in data)return createCivilianCharacter(data,residentId,purpose);
  if('character' in data)return createBonusCharacter(data,purpose);
+ const phase=Array.from(residentId??'').reduce((n,c)=>n+c.charCodeAt(0),0);
+ const period=!civilian&&detailedUniform(map,uniformId);
+ const detail=period?acquireSurface(data.periodImage,true):undefined;
+ if('field' in data){
+  const rig=fieldRig(data,uniformId,phase,purpose==='actor',period);
+  if(period&&purpose==='actor')rig.group.userData.periodKit={bearing:millBearing(residentId)};
+  const finish=detail?dressFieldRig(rig.group,detail):undefined;
+  const cuffs=period?fieldCuffs(rig.named,uniformId==='us-field'?'#857e61':'#585c4e',detail):undefined;
+  const release=()=>{cuffs?.dispose();finish?.();if(detail)releaseSurface(data.periodImage);rig.dispose();};
+  return animateHuman(rig.group,rig.named,team,phase,purpose,data.motion,true,release,cuffs,rig.gaze,rig.cloth);
+ }
  const civilianLook=civilian?createCivilianAppearance():undefined;uniform=civilianLook?.cloth??uniform.clone();const outfit=uniforms[uniformId];if(!civilian)uniform.color.set(outfit.color);
  let isDisposed=false;
  const group=new T.Group();
- const {skinImage,clothImage:garmentImage}=data;
+ const {skinImage,faceImage,clothImage:garmentImage}=data;
  const skin=acquireSurface(skinImage);
  const cloth=!civilian?acquireSurface(garmentImage):undefined;
  if(cloth){uniform.map=cloth;uniform.roughness=.94;}
  const materials=[uniform,new T.MeshStandardMaterial({color:'#ffffff',map:skin??null,roughness:.82,envMapIntensity:.35}),civilianLook?.boots??new T.MeshStandardMaterial({color:'#272723',roughness:.85}),...(civilianLook?[civilianLook.cloth]:[])];
- const mesh=createBodyMesh(data,civilian,materials);
+ const foundry=!civilian&&uniformId.startsWith('foundry-'),variant=foundryVariant(residentId);
+ const detailed=foundry||period;
+ if(foundry)group.userData.workwear=true;
+ if(period&&purpose==='actor')group.userData.periodKit={bearing:millBearing(residentId),tunic:!data.coat};
+ const atlas=detailed?acquireSurface(faceImage):undefined;
+ const releaseWorkwear=detailed?dressFoundryFighter(uniform,materials[1],atlas):undefined;
+ if(period)uniform.vertexColors=false;
+ if(detail){periodDetail(uniform,detail,false);periodDetail(materials[1],detail,true);}
+ const mesh=createBodyMesh(data,civilian,materials,foundry,variant,period);
+ if(foundry&&data.coat)mesh.userData.exposedSkinOnly=true;
  if(purpose==='actor'&&!civilian&&!data.coat&&data.bodyDistance)mesh.userData.bodyDistance=data.bodyDistance;
  civilianLook?.tintGeometry(mesh.geometry);
- const bones=data.bones.map(j=>{const b=new T.Bone();b.name=j.name;return b;});
+ const Joint=detailed&&purpose==='actor'?MillBone:T.Bone;
+ const bones=data.bones.map(j=>{const b=new Joint();b.name=j.name;return b;});
  for(let i=0;i<bones.length;i++){const j=data.bones[i],parent=j.parent>=0?data.bones[j.parent].head:[0,0,0];bones[i].position.set(j.head[0]-parent[0],j.head[1]-parent[1],j.head[2]-parent[2]);if(j.parent>=0)bones[j.parent].add(bones[i]);else group.add(bones[i]);}
  mesh.castShadow=true;mesh.receiveShadow=true;mesh.frustumCulled=false;group.add(mesh);group.updateMatrixWorld(true);
- const skeleton=new T.Skeleton(bones);mesh.bind(skeleton);
+ const drape=foundry&&data.coat?.some(piece=>piece.name==='BODY')?foundryDrape(bones):undefined;
+ const skeleton=new T.Skeleton(drape?[...bones,...drape.bones]:bones);mesh.bind(skeleton);
  const coatMeshes:T.SkinnedMesh[]=[],coatTextures:T.Texture[]=[];
  if(data.coat)for(const piece of data.coat){
-   const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(piece.positions,3));g.setAttribute('normal',new T.Float32BufferAttribute(piece.normal,3));g.setAttribute('uv',new T.Float32BufferAttribute(piece.uv,2));if(piece.indices)g.setIndex(piece.indices);g.setAttribute('skinIndex',new T.Uint16BufferAttribute(piece.skinIndex,4));g.setAttribute('skinWeight',new T.Float32BufferAttribute(piece.skinWeight,4));
+   // Replace the coarse mitten skin with fingers driven by the wrist rig.
+   if(period&&piece.name==='MANOS')continue;
+   const blue=uniformId==='foundry-blue',cache=foundry?workwear[variant+(blue?3:0)]:undefined;
+   const template=cache?.get(piece);
+   const g=template?actorBodyGeometry(template):new T.BufferGeometry();
+   if(!template){
+    g.setAttribute('position',new T.Float32BufferAttribute(piece.positions,3));
+    g.setAttribute('normal',new T.Float32BufferAttribute(piece.normal,3));
+    g.setAttribute('uv',new T.Float32BufferAttribute(piece.uv,2));
+    if(piece.indices)g.setIndex(piece.indices);
+    g.setAttribute('skinIndex',new T.Uint16BufferAttribute(piece.skinIndex,4));
+    g.setAttribute('skinWeight',new T.Float32BufferAttribute(piece.skinWeight,4));
+   }
    const albedo=acquireCoatTexture(piece.albedo,true),normal=acquireCoatTexture(piece.normalMap,false);coatTextures.push(albedo,normal);
-   const material=new T.MeshStandardMaterial({map:albedo,normalMap:normal,roughness:piece.name==='BODY'?.96:.8,metalness:0,normalScale:new T.Vector2(.65,.65)});
-   const garment=new T.SkinnedMesh(g,material);garment.castShadow=true;garment.receiveShadow=true;garment.frustumCulled=false;group.add(garment);garment.bind(skeleton,mesh.bindMatrix);garment.normalizeSkinWeights();coatMeshes.push(garment);
+   const material=foundry&&piece.name==='BODY'?jacketMaterial(albedo,normal):
+    new T.MeshStandardMaterial({map:albedo,normalMap:normal,roughness:piece.name==='BODY'?.96:.8,metalness:0,normalScale:new T.Vector2(.65,.65)});
+   if(detail&&piece.name==='BODY')periodDetail(material,detail,false);
+   if(foundry){
+    if(template)shadeWorkwear(material,piece.name==='BODY');
+    else{
+     tailorWorkwear(g,material,piece.name==='BODY',variant);
+     if(piece.name==='BODY')drape?.bind(g);
+     tintWorkwear(g,piece.name==='BODY',blue,variant);
+     if(piece.name==='BODY')fitWorkCuffs(g,data.bones);
+    }
+    material.vertexColors=true;material.normalScale.setScalar(.92);material.roughness=piece.name==='BODY'?.84:.72;
+   }
+   const garment=new T.SkinnedMesh(g,material);
+   if(!template){
+    garment.normalizeSkinWeights();
+    if(cache){cache.set(piece,g);garment.geometry=actorBodyGeometry(g);}
+   }
+   garment.castShadow=true;garment.receiveShadow=true;garment.frustumCulled=false;group.add(garment);garment.bind(skeleton,mesh.bindMatrix);coatMeshes.push(garment);
  }
 
  const named=new Map(bones.map(b=>[b.name,b]));
+ const cuffs=period?fieldCuffs(named,outfit.color,detail):undefined;
  const ownMaterials:T.Material[]=[uniform,materials[1],materials[2],...(civilianLook?civilianLook.materials.filter(m=>m!==uniform&&m!==materials[2]):[])];
  const detailMaterials=new Map<string,T.MeshStandardMaterial>();
  function detailMaterial(color:string,roughness=.85){const key=`${color}:${roughness}`;let material=detailMaterials.get(key);if(!material){material=new T.MeshStandardMaterial({color,roughness});detailMaterials.set(key,material);ownMaterials.push(material);}return material;}
@@ -220,7 +333,18 @@ export function createHuman(data:HumanData|BonusCharacterData|CivilianCharacterD
  const headBone=named.get('head')!;const headOrigin=data.bones.find(j=>j.name==='head')!.head;
  const islandKit=!civilian&&uniformId.startsWith('task-');
  const headgear=new T.Group();headgear.position.set(0,1.72-headOrigin[1],data.bones.find(j=>j.name==='head')!.tail[2]-headOrigin[2]);headBone.add(headgear);
- if(!civilian&&uniformId==='de-panzer'){
+ if(period&&data.coat){
+  const scarf=coatScarf(detail);
+  scarf.position.fromArray(data.bones.find(j=>j.name==='spine01')!.head).negate();
+  named.get('spine01')!.add(scarf);ownMaterials.push(scarf.material);
+ }
+ if(foundry){
+  const hair=foundryHair(mesh.geometry,headOrigin,variant);
+  headBone.add(hair);ownMaterials.push(hair.material);
+  const collar=foundryCollar(data.bones.find(j=>j.name==='spine01')!.head);
+  named.get('spine01')!.add(collar);ownMaterials.push(collar.material);
+  if(purpose==='actor')group.userData.millKit={hair,collar,phase,bearing:millBearing(residentId)};
+ }else if(!civilian&&uniformId==='de-panzer'){
   const insigniaCanvas=document.createElement('canvas');insigniaCanvas.width=256;insigniaCanvas.height=128;
   const ink=insigniaCanvas.getContext('2d')!;ink.strokeStyle='#b5b8ac';ink.fillStyle='#b5b8ac';ink.lineWidth=6;ink.lineCap='square';
   // Small historical Heer breast insignia, not a separate faction banner.
@@ -233,7 +357,7 @@ export function createHuman(data:HumanData|BonusCharacterData|CivilianCharacterD
   const insignia=new T.Mesh(new T.PlaneGeometry(.085,.043),insigniaMaterial);insignia.position.set(-.085,1.36,-.18);insignia.rotation.y=Math.PI;equipment.add(insignia);
   insignia.userData.ownedTexture=insigniaTexture;
 
-  const capMat=new T.MeshStandardMaterial({color:'#292d30',roughness:1});ownMaterials.push(capMat);const cap=new T.Mesh(new T.SphereGeometry(.12,20,12,0,Math.PI*2,0,Math.PI*.6),capMat);cap.scale.set(1,.65,1.05);headgear.add(cap);const visor=new T.Mesh(new T.SphereGeometry(.12,16,8),capMat);visor.scale.set(1,.045,.7);visor.position.set(0,-.035,-.08);headgear.add(visor);
+  const cap=fieldHeadwear(true,detail);headgear.add(cap);ownMaterials.push(cap.material);
   part(.01,1.22,-.105,.13,.30,.012,'#292d30').rotation.z=-.16;
   for(const side of [-1,1]){part(side*.05,1.50,-.103,.042,.032,.005,'#ad8694').rotation.z=side*.25;part(side*.05,1.50,-.107,.035,.026,.003,'#25292c');const skullMaterial=new T.MeshStandardMaterial({color:'#bfc0ba',roughness:.7});ownMaterials.push(skullMaterial);const skull=new T.Mesh(new T.SphereGeometry(.009,10,8),skullMaterial);skull.scale.set(1,.85,.3);skull.position.set(side*.05,1.503,-.112);equipment.add(skull);part(side*.05,1.493,-.112,.008,.006,.003,'#bfc0ba');}
  }else if(!civilian&&outfit.headgear==='helmet'){
@@ -242,18 +366,24 @@ export function createHuman(data:HumanData|BonusCharacterData|CivilianCharacterD
   if(!islandKit)ownMaterials.push(material);const helmet=new T.Mesh(new T.SphereGeometry(.17,16,islandKit?9:12,0,Math.PI*2,0,Math.PI*.6),material);helmet.castShadow=islandKit;helmet.position.y=-.025;helmet.scale.set(.75,.55,.9);headgear.add(helmet);
   if(team==='de'&&!uniformId.startsWith('task-'))void loadHelmet().then(source=>{
     if(isDisposed)return;
-    helmet.visible=false;headgear.add(source.clone(true));
+    const shell=source.clone(true);
+    if(period){
+     // Keep the leather liner above the brows when the head pitches down.
+     shell.scale.set(1.065,.97,1.065);shell.position.set(0,.009,-.007);
+     shell.rotation.set(.12,Math.PI,0,'XYZ');
+    }
+    helmet.visible=false;headgear.add(shell);
   }).catch(error=>console.warn('Helm konnte nicht geladen werden',error));
 
  }else if(!civilian){
-  const material=new T.MeshStandardMaterial({color:'#303947',roughness:1});ownMaterials.push(material);const beret=new T.Mesh(new T.SphereGeometry(.2,16,10),material);beret.scale.set(1,.28,1);beret.position.set(.025,.025,0);beret.rotation.z=-.16;headgear.add(beret);
-  const hornMaterial=new T.MeshStandardMaterial({color:'#b6ae80',metalness:.55,roughness:.6});ownMaterials.push(hornMaterial);
-  const horn=new T.Mesh(new T.TorusGeometry(.018,.003,8,24,Math.PI*1.6),hornMaterial);horn.position.set(.08,.008,-.165);horn.rotation.z=.3;headgear.add(horn);
-  const bell=new T.Mesh(new T.ConeGeometry(.008,.018,12,1,true),hornMaterial);bell.position.set(.099,.012,-.166);bell.rotation.z=-.9;headgear.add(bell);
-
+  const beret=fieldHeadwear(false,detail);headgear.add(beret);ownMaterials.push(beret.material);
+  const badge=alpineBadge(beret);headgear.add(badge);ownMaterials.push(badge.material);
  }
- if(!civilian){
- part(0,.94,0,.34,.035,.24,'#4a3e2b');part(.085,1.15,-.135,.105,.13,.014,outfit.color);part(-.085,1.15,-.135,.105,.13,.014,outfit.color);
+ if(!foundry&&!civilian){
+ const fittedJacket=period&&!data.coat;
+ if(!fittedJacket){
+  part(0,.94,0,.34,.035,.24,'#4a3e2b');part(.085,1.15,-.135,.105,.13,.014,outfit.color);part(-.085,1.15,-.135,.105,.13,.014,outfit.color);
+ }
  if(islandKit){
   const vest=uniformId==='task-olive'?'#39473b':'#706c53';
   // A bevelled plate carrier narrows at the clavicles and flares around the ribs.
@@ -320,13 +450,13 @@ export function createHuman(data:HumanData|BonusCharacterData|CivilianCharacterD
   const mesh=new T.Mesh(g,detailMaterial(webColor));mesh.castShadow=true;equipment.add(mesh);
   const keeper=part(side*.133,1.29,-.152,width+.007,.014,.01,'#55554b');keeper.rotation.x=.32;
  }
- for(const side of [-1,1]){
-   if(!islandKit)brace(side);
+ if(!fittedJacket)for(const side of [-1,1]){
+   if(!islandKit&&!period)brace(side);
    for(let n=0;n<3;n++){part(side*(.07+n*.043),.99,-.173,.038,.075,.04,team==='de'?'#453b2d':'#8c8566');part(side*(.07+n*.043),1.032,-.182,.04,.012,.045,webColor);}
  }
  if(islandKit){
   part(.18,1.02,.14,.13,.17,.055,webColor);part(.18,1.11,.145,.14,.025,.06,webColor);
- }else if(!data.coat){
+ }else if(!data.coat&&!fittedJacket){
   const alpine=uniformId==='fr-alpine',crew=uniformId==='de-panzer';
   const canvas=team==='de'?'#666650':alpine?'#48514c':'#78775d';
   // A crewman's compact belt case and a field haversack have different profiles.
@@ -348,9 +478,14 @@ export function createHuman(data:HumanData|BonusCharacterData|CivilianCharacterD
    for(const side of [-1,1]){const patch=part(side*.055,1.49,-.11,.035,.03,.007,'#23334b');patch.rotation.z=side*.2;part(side*.055,1.49,-.115,.018,.003,.003,'#b9a35c');}
  }
  if(uniformId==='de-field')for(const side of [-1,1]){part(side*.055,1.49,-.11,.035,.03,.007,'#353c34');for(const dx of [-.007,.007])part(side*.055+dx,1.49,-.116,.003,.022,.002,'#a4aaa0');}
- const collar=new T.Mesh(new T.CylinderGeometry(.086,.095,.07,32,1,true),uniform);collar.position.set(0,1.51,-.018);equipment.add(collar);
+ if(fittedJacket){
+  const jacket=fieldJacket(mesh,outfit.color,uniformId==='de-panzer',uniformId==='fr-alpine',detail);
+  group.add(jacket);ownMaterials.push(jacket.material);
+ }else{
+  const collar=new T.Mesh(new T.CylinderGeometry(.086,.095,.07,32,1,true),uniform);collar.position.set(0,1.51,-.018);equipment.add(collar);
+ }
  const jacketColor=outfit.color;
- if(!islandKit)for(const side of [-1,1]){
+ if(!islandKit&&!fittedJacket)for(const side of [-1,1]){
   part(side*.085,1.205,-.15,.11,.025,.012,jacketColor);
   part(side*.085,1.19,-.16,.009,.009,.007,'#656651');
   part(side*.14,1.43,-.025,.05,.006,.08,jacketColor);
@@ -359,19 +494,25 @@ export function createHuman(data:HumanData|BonusCharacterData|CivilianCharacterD
   if(!data.coat){const pocket=part(side*.105,.884,-.135,.094,.085,.021,jacketColor);pocket.rotation.y=-side*.22;
    const flap=part(side*.105,.916,-.149,.098,.024,.012,jacketColor);flap.rotation.y=pocket.rotation.y;}
  }
- part(0,.94,-.13,.055,.038,.015,'#888a79');part(0,.94,-.14,.038,.023,.005,'#3b4038');
+ if(!fittedJacket){part(0,.94,-.13,.055,.038,.015,'#888a79');part(0,.94,-.14,.038,.023,.005,'#3b4038');}
  }
  // Eyeballs sit in the anatomical sockets, rather than painting a face on a primitive.
- const eyes=new T.Group();headBone.add(eyes);
+ const eyes=new T.Group(),centres:T.Vector3[]=[];headBone.add(eyes);
  for(const side of ['L','R']){
   const joint=data.bones.find(j=>j.name===`eye.${side}`);if(!joint)continue;
   const origin=new T.Vector3(joint.head[0]-headOrigin[0],joint.head[1]-headOrigin[1],joint.head[2]-headOrigin[2]);
-  for(const [radius,color,depth,segments,roughness] of [[.0105,'#a5a399',0,10,.48],[.005,'#54432c',-.009,12,.35],[.0023,'#101010',-.012,12,.35]] as const){
+  if(detailed){centres.push(origin);continue;}
+  const layers=[[.0105,'#a5a399',0,10,.48],[.005,'#54432c',-.009,12,.35],[.0023,'#101010',-.012,12,.35]] as const;
+  for(const [radius,color,depth,segments,roughness] of layers){
    const piece=new T.Mesh(new T.SphereGeometry(radius,segments,8),detailMaterial(color,roughness));
    piece.position.copy(origin);piece.position.z+=depth;eyes.add(piece);
   }
  }
- batchDetails(eyes);
+ if(detailed){
+  const surface=foundryEyes(centres,variant);
+  if(group.userData.millKit)group.userData.millKit.eyes=surface;
+  eyes.add(surface);ownMaterials.push(surface.material);
+ }else batchDetails(eyes);
  const bootContact=bootGroundContact();
  for(const side of ['L','R']){
   if(data.coat||civilian)continue;
@@ -390,8 +531,29 @@ export function createHuman(data:HumanData|BonusCharacterData|CivilianCharacterD
  // Each branch is rigid in its own bone space. Never merge across animated bones.
  batchDetails(equipment);batchDetails(headgear);
  if(!civilian){group.updateMatrixWorld(true);named.get('spine01')?.attach(equipment);}
- // These two rotations are set from aim after each locomotion sample.
- const motion=data.motion&&!civilian?createCharacterMotion(group,named,data.motion,false,new Set(['spine01','head'])):undefined;
+ const gaze=detailed?foundryGaze(mesh.geometry,eyes,phase,named):undefined;
+ function release(){isDisposed=true;releaseWorkwear?.();for(const garment of coatMeshes)(garment.material as T.Material).dispose();for(const texture of coatTextures)releaseCoatTexture(texture);releaseSurface(skinImage);if(atlas)releaseSurface(faceImage);if(cloth)releaseSurface(garmentImage);skeleton.dispose();ownMaterials.forEach(m=>m.dispose());group.traverse(o=>{if(o instanceof T.Mesh){if(!sharedHelmetMeshes.has(o.geometry))o.geometry.dispose();o.userData.ownedTexture?.dispose();}});group.clear();}
+ const dispose=()=>{cuffs?.dispose();if(detail)releaseSurface(data.periodImage);release();};
+ return animateHuman(group,named,team,phase,purpose,data.motion,detailed,dispose,cuffs,gaze,drape?.animate,bootContact,civilian,civilianLook);
+}
+
+// Imported and assembled uniforms use the same weapon IK, gait and hit reactions.
+function animateHuman(group:T.Group,named:Map<string,T.Bone>,team:'de'|'fr',phase:number,purpose:'actor'|'remains',
+ library:MotionLibrary|undefined,foundry:boolean,release:()=>void,cuffs:ReturnType<typeof fieldCuffs>|undefined,gaze?:ReturnType<typeof foundryGaze>,
+ cloth?:ReturnType<typeof fieldRig>['cloth'],bootContact=bootGroundContact(),civilian=false,civilianLook?:ReturnType<typeof createCivilianAppearance>){
+ let isDisposed=false;
+ const headBone=named.get('head')!;
+ const motion=library&&!civilian?createCharacterMotion(group,named,library,false,new Set(['spine01','head']),foundry):undefined;
+ const collapse=foundry?createFallMotion(named,team==='fr'):undefined;
+ let faceDown:ReturnType<typeof createProneRest>|undefined;
+ group.userData.articulatedFall=!!collapse;
+ const crawl=foundry&&motion&&purpose==='actor'?createCrawlMotion(group,named):undefined;
+ group.userData.articulatedCrawl=!!crawl;
+ if(cuffs)group.userData.refitCuffs=cuffs.update;
+ const kit=group.userData.millKit??group.userData.periodKit;
+ const follow=motion?foundryMotion(phase,kit?.bearing):undefined;
+ const posture=motion&&foundry?foundryPosture(named,phase):undefined;
+ const spine=motion&&kit?millSpine(named):undefined;
  group.userData.limbRoots={head:'head',armL:'upperarm01.L',armR:'upperarm01.R',legL:'upperleg01.L',legR:'upperleg01.R'};
  const held=createActorEquipment(group,{armL:rigArm(group,['upperarm01.L','lowerarm01.L','wrist.L']),armR:rigArm(group,['upperarm01.R','lowerarm01.R','wrist.R'])},civilian,false,purpose==='actor');
  group.userData.hasCrouchAnimation=!!motion;
@@ -405,19 +567,50 @@ export function createHuman(data:HumanData|BonusCharacterData|CivilianCharacterD
    if(pose.x!==0||pose.y!==0||pose.z!==angle)pose.set(0,0,angle);
   }
  }
- const upperPose=new T.Quaternion(),upperParent=new T.Quaternion(),leanPose=new T.Quaternion(),poseAxis=new T.Vector3(1,0,0);
- function update(player:Player,time:number,dt:number,now=time){
+ const upperPose=new T.Quaternion(),headPose=new T.Quaternion(),upperParent=new T.Quaternion(),leanPose=new T.Quaternion(),poseAxis=new T.Vector3(1,0,0);
+ let chestLean=-.02,leanLife=-1;
+ function update(player:Player,time:number,dt:number,now=time,distance=0){
+  if(group.userData.fieldDistant)distance=Infinity;
+  if(collapse&&!player.hp&&!player.downedUntil){
+   if(player.prone)(faceDown??=createProneRest(named,team==='fr',!!group.userData.fieldUniform,player.uniform==='us-field')).capture();
+   gaze?.(player,time,dt,now,distance);
+   cloth?.(player,time,dt,distance,undefined,player.prone?faceDown!.releaseCloth(group.userData.fallProgress??1):1);
+   held.update(player,time,now);relaxFingers();
+   bootContact.update(0,false,0);
+   if(player.prone)faceDown!.apply(group.userData.fallProgress??1);
+   else collapse.apply(group.userData.fallProgress??1);
+   cuffs?.update();
+   return;
+  }
+  collapse?.restore();
+  faceDown?.restore();
+  crawl?.restore();
+  if(crawl?.prepare(player,now))held.releaseGrip();
+  spine?.restore();
   civilianLook?.style(player.id);
-  motion?.update(player,player,dt);
+  motion?.update(player,player,dt,now);
+  const gait=foundry?motion?.gait:undefined;
   if(motion&&!civilian){
    // Locomotion drives hips/legs. Keep the armed chest and gaze aligned with aim.
-   const chest=named.get('spine01')!;group.getWorldQuaternion(upperPose);
-   upperPose.multiply(leanPose.setFromAxisAngle(poseAxis,player.crouching?-.12:player.sprinting?-.09:-.02));
-   chest.parent!.getWorldQuaternion(upperParent).invert();chest.quaternion.copy(upperParent.multiply(upperPose));chest.updateWorldMatrix(false,false);
-   group.getWorldQuaternion(upperPose);upperPose.multiply(leanPose.setFromAxisAngle(poseAxis,-player.pitch*.35));
-   headBone.parent!.getWorldQuaternion(upperParent).invert();headBone.quaternion.copy(upperParent.multiply(upperPose));
+   const chest=named.get('spine01')!;group.getWorldQuaternion(upperPose);headPose.copy(upperPose);
+   const lean=gait?.bend!==undefined
+    ?-.035-.15*gait.bend-.112*gait.drive-.13*(gait.run??0)
+    :player.crouching?-.12:player.sprinting?(foundry?-.247:-.09):-.02-.112*(gait?.drive??0);
+   chestLean=foundry&&leanLife===player.life?T.MathUtils.lerp(chestLean,lean,1-Math.exp(-dt*12)):lean;
+   leanLife=player.life;
+   upperPose.multiply(leanPose.setFromAxisAngle(poseAxis,chestLean));
+   follow?.(player,time,dt,now,upperPose,gait);
+   if(spine&&player.grounded&&player.hp>0&&!isCrawling(player))spine.follow(upperPose,gait?.bend??0);
+   chest.parent!.getWorldQuaternion(upperParent).invert();chest.quaternion.copy(upperParent.multiply(upperPose));
+   const chin=posture?.(player,time,dt,now,gait)??0;
+   headPose.multiply(leanPose.setFromAxisAngle(poseAxis,player.pitch*(foundry?.48:-.35)+chin));
+   headBone.parent!.getWorldQuaternion(upperParent).invert();headBone.quaternion.copy(upperParent.multiply(headPose));
   }
-  const displacement=movementInitialized?previous.distanceTo(new T.Vector3(player.x,player.y,player.z)):0;movementInitialized=true;speed=T.MathUtils.lerp(speed,Math.min(1,displacement/Math.max(.001,dt)/4),.25);previous.set(player.x,player.y,player.z);
+  const prone=crawl?.apply(player,now);
+  cloth?.(player,time,dt,distance,gait);
+  if(!motion){
+   const displacement=movementInitialized?Math.hypot(previous.x-player.x,previous.y-player.y,previous.z-player.z):0;movementInitialized=true;speed=T.MathUtils.lerp(speed,Math.min(1,displacement/Math.max(.001,dt)/4),.25);previous.set(player.x,player.y,player.z);
+  }
   const phase=time*(civilian?.0065:.009),walk=Math.sin(phase)*(civilian?.32*Math.min(1,speed*5):.48*speed);
   for(const side of ['L','R']){const sign=side==='L'?1:-1;const upper=named.get(`upperleg01.${side}`);if(upper&&!motion)upper.rotation.x=walk*sign;const knee=named.get(`lowerleg01.${side}`);if(knee&&!motion)knee.rotation.x=Math.max(0,-walk*sign)*.8;
    const shoulder=named.get(`upperarm01.${side}`);if(shoulder&&(!civilian||!motion)){shoulder.rotation.y=-sign*.95;shoulder.rotation.z=sign*.22;}
@@ -426,11 +619,16 @@ export function createHuman(data:HumanData|BonusCharacterData|CivilianCharacterD
   if(civilian&&!motion){for(const side of ['L','R']){const sign=side==='L'?1:-1,shoulder=named.get(`upperarm01.${side}`),elbow=named.get(`lowerarm01.${side}`);if(shoulder){shoulder.rotation.set(-walk*sign*.55,0,sign*.65);}if(elbow)elbow.rotation.x=.14;} }
   if(civilian&&!motion){const hip=named.get('root');if(hip)hip.position.y=rootHeight-(1-Math.cos(walk))*.88;for(const side of ['L','R']){const foot=named.get(`foot.${side}`);if(foot)foot.rotation.x=-(named.get(`upperleg01.${side}`)?.rotation.x??0)-(named.get(`lowerleg01.${side}`)?.rotation.x??0);}}
   if(!motion||civilian)headBone.rotation.x=-player.pitch*.35;
+  gaze?.(player,time,dt,now,distance,motion?headBone:undefined);
   if(civilian)relaxFingers();
-  applyActionPose(group,player,time,now);held.update(player,time,now);
-  if(!civilian&&!held.mount.visible)relaxFingers();
-  if(motion)bootContact.update(player.y,player.grounded&&player.hp>0&&!player.crouching&&(motion.state()==='walk'||motion.state()==='jog'),player.yaw+motion.groundYaw());
+  applyActionPose(group,player,time,now);held.update(player,time,now,gait,prone);
+  if(!civilian&&!held.mount.visible){
+   relaxFingers();
+   if(crawl&&isCrawling(player)&&(player.downedUntil>0||player.weapon===4))held.brace(player,crawl.phase,crawl.drive);
+  }
+  cuffs?.update();
+  if(motion)bootContact.update(player.y,player.grounded&&player.hp>0&&!player.crouching&&!prone&&['walk','jog','sprint','land'].includes(motion.state()),player.yaw+motion.groundYaw());
  }
- function dispose(){if(isDisposed)return;isDisposed=true;held.dispose();motion?.dispose();for(const garment of coatMeshes)(garment.material as T.Material).dispose();for(const texture of coatTextures)releaseCoatTexture(texture);releaseSurface(skinImage);if(cloth)releaseSurface(garmentImage);skeleton.dispose();ownMaterials.forEach(m=>m.dispose());group.traverse(o=>{if(o instanceof T.Mesh){if(!sharedHelmetMeshes.has(o.geometry))o.geometry.dispose();o.userData.ownedTexture?.dispose();}});group.clear();}
+ function dispose(){if(isDisposed)return;isDisposed=true;held.dispose();motion?.dispose();release();}
  return {group,update,dispose,setHeadVisible:(visible:boolean)=>{headBone.scale.setScalar(visible?1:.001);}};
 }

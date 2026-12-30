@@ -12,9 +12,12 @@ const surfaces:Record<string,Surface>={
  '#232629':'cloth','#202326':'cloth','#6c7250':'cloth','#7a795e':'cloth'
  ,'#cec1a5':'facade','#a9b1ad':'facade','#bdaa96':'facade','#d2cfbf':'facade','#718a48':'grass','#d0b37c':'sand'
 };
-export function createMaterials(renderer:T.WebGLRenderer){
+export function createMaterials(renderer:T.WebGLRenderer,fullDetail=false){
  const cache=new Map<string,T.MeshStandardMaterial>(),textures=new Map<string,T.Texture>();
- const loader=new T.TextureLoader();let disposed=false;
+ const manager=new T.LoadingManager();
+ const ready=new Promise<void>(resolve=>{manager.onLoad=resolve;});
+ const loader=new T.ImageLoader(manager);let disposed=false;
+ const reloaders:(()=>void)[]=[];
  const placeholders=new Map<string,HTMLCanvasElement>();
  function placeholder(channel:string){
   const key=channel==='normal'?'normal':'white';if(placeholders.has(key))return placeholders.get(key)!;
@@ -23,10 +26,21 @@ export function createMaterials(renderer:T.WebGLRenderer){
  }
  function texture(surface:Exclude<Surface,'cloth'>,channel:string){
   const key=surface+channel;if(textures.has(key))return textures.get(key)!;
-  const value=loader.load(`/shooter/materials/runtime-v1/${names[surface]}/${channel}.jpg`,()=>{
-   // WebGL immutable storage must be reallocated when the 1px fallback grows.
-   value.dispose();if(!disposed)value.needsUpdate=true;
-  },undefined,()=>console.warn('Material unavailable:',surface,channel));
+  const value=new T.Texture();
+  let request=0;
+  function load(original=fullDetail&&surface!=='coastalRock'){
+   const next=++request;
+   loader.load(`/shooter/materials/${original?'':'runtime-v1/'}${names[surface]}/${channel}.jpg`,image=>{
+    if(disposed||request!==next)return;
+    // Keep references held by cloned materials, reallocating only the GPU storage.
+    value.dispose();value.image=image;value.needsUpdate=true;
+   },undefined,()=>{
+    if(disposed||request!==next)return;
+    if(original)load(false);else console.warn('Material unavailable:',surface,channel);
+   });
+  }
+  if(surface!=='coastalRock')reloaders.push(load);
+  load();
   // A valid neutral texel prevents black terrain while remote images download.
   value.image=placeholder(channel);value.needsUpdate=true;
   value.wrapS=value.wrapT=T.RepeatWrapping;value.anisotropy=Math.min(16,renderer.capabilities.getMaxAnisotropy());
@@ -39,7 +53,11 @@ export function createMaterials(renderer:T.WebGLRenderer){
  roof.normalScale.set(.8,.8);
  cache.set('roof',roof);
  return {
-  roof,
+  roof,ready,
+  setFullDetail(enabled:boolean){
+   if(fullDetail===enabled||disposed)return;
+   fullDetail=enabled;for(const refresh of reloaders)refresh();
+  },
   get(color:string){
    const surface=surfaces[color];
    // These three surfaces replace their input tint entirely. Their aliases can share one draw batch.

@@ -1,10 +1,15 @@
-import {weapons,defaultLoadout,isWeaponId,validLoadout,startingWeapon,fallbackSidearm,type WeaponId,type Loadout} from './weapons';
+import {weapons,defaultLoadout,isWeaponId,validLoadout,startingWeapon,fallbackSidearm,SHOTGUN_ID,type WeaponId,type Loadout} from './weapons';
+import {advanceTakedowns,startTakedown,type Takedown} from './takedown';
+import {supportsCloseCombat} from './combatMaps';
+import {scatterShot} from './scatterShot';
+import {advanceStrike,applyStagger,beginStrike,canAlternate,SALVO_RECOVERY,type AlternateAttack,type Strike,type Stagger} from './alternateAttack';
 export {weapons,defaultLoadout,validLoadout,type WeaponId,type Loadout} from './weapons';
 import {initialInteriors,interiorFixtures,interiorWorld,doorBox,type InteriorState} from './interiors';
 import {defaultUniform,validUniform,type UniformId} from './uniforms.ts';
 import { getWorld,validMap,ground,withinPlayArea,type World,type MapId } from "./world.ts";
 import {rockBlocks,rockSurface,rayRock} from './rocks.ts';
 import {nearbyBoxes} from './boxIndex';
+import {advanceFreight,FreightLayout,initialFreight,type Freight} from './freight';
 import type {CarCourse,RemoteCar} from './remoteCars';
 import {Operation,createOperation,type OperationState,type Pickup,type Projectile,type Treatment} from './operations';
 import {difficultyRules} from './operationConfig';
@@ -24,6 +29,7 @@ export type Input = {
   prone?: boolean;
   jump: boolean;
   fire: boolean;
+  alternate?:AlternateAttack;
   reload: boolean;
   aim: boolean;
   weapon: WeaponId;
@@ -43,6 +49,10 @@ export type Player = {
   carriedCorpse:string|null;
   corpseShield:number;
   treatment?:Treatment;
+  takedown?:Takedown;
+  strike?:Strike;
+  stagger?:Stagger;
+  salvoAt?:number;
   id: string;
   name: string;
   team: Team;
@@ -96,6 +106,7 @@ export type Snapshot = {
   mapId: MapId;
   training:boolean;
   interiors?:InteriorState;
+  freight?:Freight|null;
   roomCode: string;
   matchId: string;
   phase: "waiting" | "countdown" | "playing" | "finished";
@@ -112,8 +123,12 @@ export type Snapshot = {
 export type GameEvent = {
   type: "shot" | "melee" | "hit" | "kill" | "glass" | 'sever' | 'down' | 'revive' | 'pickup' | 'throw' | 'impact' | 'explosion' | 'car-warning' | 'car-gate' | 'heal' | 'part-pickup' | 'part-throw' | 'part-melee' | 'corpse-carry' | 'corpse-drop' | 'harvest-start' | 'harvest' | 'shield' | 'medical-start' | 'medical-revive';
   eventId?:string;
+  variant?:AlternateAttack;
+  /** Simulation time of the impact, independent of snapshot delivery. */
+  at?:number;
   life?:number;
   bodyPart?:BodyPart;
+  trauma?:'abdomen';
   id: string;
   target?: string;
   weapon?: number;
@@ -146,6 +161,7 @@ export function validInput(v: unknown): v is Input {
     Math.abs(i.pitch) <= 1.5 &&
     isWeaponId(i.weapon) &&
     (i.prone===undefined||typeof i.prone==='boolean') &&
+    (i.alternate===undefined||i.alternate==='strike'||i.alternate==='salvo') &&
     ["sprint", "crouch", "jump", "fire", "reload", "aim"].every(
       (k) => typeof i[k as keyof Input] === "boolean",
     )
@@ -160,7 +176,8 @@ export function makePlayer(
 ): Player {
   const [x, z] = world.spawns[team][index % 4];
   return {
-    kind:'human',life:1,injuries:freshInjuries(),stars:0,bandages:0,throwAt:0,downedUntil:0,diedAt:0,gestureUntil:0,heldPart:null,carriedCorpse:null,corpseShield:0,
+    kind:'human',life:1,injuries:freshInjuries(),stars:0,bandages:0,throwAt:0,downedUntil:0,diedAt:0,gestureUntil:0,heldPart:null,carriedCorpse:null,corpseShield:0,takedown:undefined,
+    strike:undefined,stagger:undefined,salvoAt:undefined,
     id,
     name,
     team,
@@ -198,7 +215,10 @@ export function makePlayer(
   };
 }
 export function move(p: Player, i: Input, dt = STEP,world:World=getWorld(),now=i.time) {
+  if(p.takedown){p.seq=i.seq;return;}
   if(p.downedUntil)return;
+  if(p.stagger)applyStagger(p,world,now);
+  if(p.strike)i={...i,sprint:false,jump:false,prone:false};
   if(p.carriedCorpse)i={...i,sprint:false,jump:false};
   const wantsProne=i.prone===true&&!p.carriedCorpse&&(p.grounded||p.prone===true);
   if(p.prone&&!wantsProne&&!isForcedCrawl(p)){
@@ -349,6 +369,7 @@ export class Game {
   private eventSequence=0;
   emit(event:GameEvent){
     event.eventId=`${this.state.matchId}:${++this.eventSequence}`;
+    if(event.type==='hit'||event.type==='sever')event.at=this.state.now;
     event.life=event.target?this.operation.actor(event.target)?.life:undefined;
     this.operation.recordNoise(event);
     this.state.events.push(event);
@@ -360,7 +381,8 @@ export class Game {
   history: { at: number; players: Player[] }[] = [];
   round = 0;
   interactions=new Map<string,number>();
-  world(){return interiorWorld(getWorld(this.state.mapId),this.state.interiors);}
+  private readonly freightLayout=new FreightLayout();
+  world(){return this.freightLayout.world(interiorWorld(getWorld(this.state.mapId),this.state.interiors),this.state.freight);}
   constructor(
     code: string,
     readonly durationMs = 600000,
@@ -411,6 +433,7 @@ export class Game {
   selectMap(id:string,mapId:unknown){
     if(id!==this.state.host||this.state.phase!=='waiting'||!validMap(mapId))return false;
     this.state.mapId=mapId;
+    this.state.freight=null;
     this.state.remoteCars=[];
     this.state.carCourse=undefined;
     const world=getWorld(mapId);
@@ -487,10 +510,16 @@ export class Game {
     )
       return;
     this.received.set(id, this.state.now);
+    // At low frame rates the client sends several simulation steps together.
+    // Carry one-shot actions only until the next acknowledged input, and
+    // never transfer an action to a different weapon.
     const previous=this.inputs.get(id);
+    const queued=previous&&previous.seq>p.seq&&previous.weapon===i.weapon?previous:undefined;
     this.inputs.set(id, {
       ...i,
-      pendingFire:!!previous&&previous.seq>p.seq&&previous.weapon===i.weapon&&(previous.fire||previous.pendingFire),
+      alternate:queued?.alternate??i.alternate,
+      reload:i.reload||!!queued?.reload,
+      pendingFire:!!(queued?.fire||queued?.pendingFire),
       time: Math.max(this.state.now - 150, Math.min(this.state.now, i.time)),
     });
   }
@@ -512,6 +541,7 @@ export class Game {
   rematch(id: string) {
     if (id !== this.state.host || this.state.phase !== "finished") return;
     this.state.phase = "waiting";
+    this.state.freight=null;
     this.state.players = this.state.players.filter((p) => !p.departed);
     this.elect();
     this.state.winner = null;
@@ -519,6 +549,7 @@ export class Game {
   }
   tick(now: number) {
     const s = this.state;
+    const elapsed=(now-s.now)/1000;
     s.now = now;
     if (
       s.phase === "countdown" &&
@@ -530,6 +561,7 @@ export class Game {
     if (s.phase === "countdown" && now >= s.startsAt) {
       s.phase = "playing";
       s.matchId = `${s.roomCode}-${now}-${++this.round}`;
+      s.freight=initialFreight(s.mapId,now);
       s.endsAt = now + this.durationMs;
       s.scores = { de: 0, fr: 0 };
       s.interiors=initialInteriors(getWorld(s.mapId));this.interactions.clear();
@@ -551,8 +583,15 @@ export class Game {
       this.operation.onStart();
     }
     if (s.phase !== "playing") return;
+    advanceFreight(s,elapsed);
     this.operation.beforeTick(now);
+    if(supportsCloseCombat(s.mapId))advanceTakedowns(this);
     for (const p of s.players) {
+      if(p.takedown){
+        const held=this.inputs.get(p.id);
+        if(held){p.seq=held.seq;held.pendingFire=false;held.alternate=undefined;held.reload=false;}
+        continue;
+      }
       if(p.carriedCorpse){const sidearm=fallbackSidearm(p.loadout,p.weapon);if(p.weapon!==sidearm)p.reloadAt=0;p.weapon=sidearm;p.ammo=p.ammoByWeapon[sidearm];}
       if(armCount(p)===1){const sidearm=fallbackSidearm(p.loadout,p.weapon);if(p.weapon!==sidearm){p.weapon=sidearm;p.ammo=p.ammoByWeapon[sidearm];p.reloadAt=0;}}
       if (!p.hp) {
@@ -579,28 +618,40 @@ export class Game {
         now - (this.received.get(p.id) ?? 0) < 300
           ? this.inputs.get(p.id)
           : undefined;
+      const alternate=i?.alternate,reload=i?.reload;
+      if(p.salvoAt!==undefined&&now>=p.fireAt)p.salvoAt=undefined;
+      if(i){i.alternate=undefined;i.reload=false;}
       if(this.operation.driveRemoteCar(p,i))continue;
       if (i && p.connected) {
         move(p, i,STEP,this.world(),now);
         if(p.y < -4){this.operation.damage(p,'',0,100,'body',[p.x,p.y,p.z]);continue;}
-        if (!p.carriedCorpse && !p.heldPart && armCount(p)===2 && p.loadout.includes(i.weapon) && (i.weapon!==4||p.uniform==='leatherface') && i.weapon !== p.weapon) {
+        if (!p.strike && !p.carriedCorpse && !p.heldPart && armCount(p)===2 && p.loadout.includes(i.weapon) && (i.weapon!==4||p.uniform==='leatherface') && i.weapon !== p.weapon) {
           p.ammoByWeapon[p.weapon] = p.ammo;
           p.weapon = i.weapon;
+          p.salvoAt=undefined;
           p.ammo = p.ammoByWeapon[p.weapon];
           p.reloadAt = 0;
           p.fireAt = now + 350;
         }
-        if (!p.heldPart && p.weapon!==4 && i.reload && p.ammo < weapons[p.weapon].mag && !p.reloadAt)
+        if (!p.strike && !alternate && !p.heldPart && p.weapon!==4 && reload && p.ammo < weapons[p.weapon].mag && !p.reloadAt)
           p.reloadAt = now + weapons[p.weapon].reload;
-      }
+      }else if(p.stagger)applyStagger(p,this.world(),now);
       if (p.reloadAt && now >= p.reloadAt) {
         p.ammo = weapons[p.weapon].mag;
         p.ammoByWeapon[p.weapon] = p.ammo;
         p.reloadAt = 0;
       }
-      if (i && p.connected && (i.fire||i.pendingFire)) this.shoot(p, i, now);
+      if(i&&p.connected&&!p.strike){
+        if(alternate){
+          if(!i.sprint&&p.weapon===i.weapon&&!s.operation.paused){
+            if(alternate==='strike')beginStrike(this,p);
+            else this.shoot(p,i,now,true);
+          }
+        }else if(i.fire||i.pendingFire)this.shoot(p,i,now);
+      }
       if(i)i.pendingFire=false;
     }
+    for(const p of s.players)if(p.strike)advanceStrike(this,p);
     this.history.push({ at: now, players: this.operation.actors().map((p) => ({ ...p,injuries:{...p.injuries,damage:{...p.injuries.damage}} })) });
     while (this.history.length && this.history[0].at < now - 200)
       this.history.shift();
@@ -618,9 +669,14 @@ export class Game {
   }
   interact(id:string,value:unknown){
     const p=this.player(id),state=this.state.interiors;
-    if(!p?.hp||!p.connected||this.state.phase!=='playing'||!state||typeof value!=='string')return false;
+    if(!p?.hp||!p.connected||p.takedown||p.strike||this.state.phase!=='playing'||!state||typeof value!=='string')return false;
     const immediate=value==='throw'||value==='rocket'||value==='car:exit'||value==='car:explode';
     if(!immediate&&this.state.now-(this.interactions.get(id)??-Infinity)<450)return false;
+    if(value.startsWith('takedown:')){
+      const started=startTakedown(this,p,value.slice('takedown:'.length));
+      if(started)this.interactions.set(id,this.state.now);
+      return started;
+    }
     const handled=this.operation.interact(p,value);if(handled!==undefined){if(handled&&value!=='throw')this.interactions.set(id,this.state.now);return handled;}
     const f=interiorFixtures(getWorld(this.state.mapId)).find(f=>f.id===value&&f.type!=='glass');if(!f)return false;
     const x=f.type==='door'?f.box.x+f.box.w/2-.2:f.box.x,y=f.box.y,z=f.box.z;
@@ -636,24 +692,30 @@ export class Game {
     }else state.lights[f.id]=!state.lights[f.id];
     this.interactions.set(id,this.state.now);return true;
   }
-  shoot(p: Player, i: Input, now: number) {
+  shoot(p: Player, i: Input, now: number, salvo=false) {
     this.state.now=Math.max(this.state.now,now);
-    if(!p.hp||armCount(p)<1||p.treatment)return;
+    if(!p.hp||armCount(p)<1||p.treatment||p.takedown||p.strike)return;
+    if(salvo&&(p.weapon!==SHOTGUN_ID||!supportsCloseCombat(this.state.mapId)||p.ammo<2||!canAlternate(p,now)))return;
     if(p.heldPart){this.operation.remains.swing(p,now);return;}
     if(p.carriedCorpse&&armCount(p)<2)return;
     if(p.weapon===4&&p.uniform==='leatherface'&&!p.carriedCorpse){this.saw(p,i,now);return;}
     if(p.weapon===4)return;
     if (p.reloadAt || p.fireAt > now || !p.ammo || i.sprint&&!p.carriedCorpse) return;
-    p.fireAt = now + weapons[p.weapon].interval;
-    p.ammo--;
+    p.fireAt = now + (salvo?SALVO_RECOVERY:weapons[p.weapon].interval);
+    p.salvoAt=salvo?now:undefined;
+    p.ammo-=salvo?2:1;
     p.ammoByWeapon[p.weapon] = p.ammo;
     p.protectedUntil = 0;
     const spread=(weapons[p.weapon].spread+(Math.abs(i.forward)+Math.abs(i.side)>0?.012:0))*shotStability(p)*(i.aim?.3:1);
     const shotYaw=p.yaw+(this.random()*2-1)*spread,shotPitch=p.pitch+(this.random()*2-1)*spread;
     const eye=eyePosition(p),o=[eye.x,eye.y,eye.z],d=[-Math.sin(shotYaw)*Math.cos(shotPitch),Math.sin(shotPitch),-Math.cos(shotYaw)*Math.cos(shotPitch)];
+    const historical=[...this.history].reverse().find(h=>h.at<=i.time)?.players??this.operation.actors();
+    if(p.weapon===SHOTGUN_ID){
+      scatterShot(this,p,historical,eye,shotYaw,shotPitch,this.random()*2*Math.PI,salvo);
+      return;
+    }
     let distance=150,target:Player|undefined,zone:HitZone='body',part:BodyPart='body';
     for(const b of this.world().boxes)distance=Math.min(distance,b.kind==='rock'?rayRock(b,o,d):rayBox(o,d,[b.x-b.w/2,b.y-b.h/2,b.z-b.d/2],[b.x+b.w/2,b.y+b.h/2,b.z+b.d/2]));
-    const historical=[...this.history].reverse().find(h=>h.at<=i.time)?.players??this.operation.actors();
     for(const q of historical){const live=this.operation.actor(q.id);if(q.id===p.id||!live?.hp)continue;const hit=hitPlayer(o,d,q);if(hit&&hit.distance<distance){distance=hit.distance;target=live;zone=hit.zone;part=hit.part;}}
     this.emit({type:'shot',id:p.id,weapon:p.weapon,point:[o[0]+d[0]*distance,o[1]+d[1]*distance,o[2]+d[2]*distance]});
     if(!target&&this.state.interiors){

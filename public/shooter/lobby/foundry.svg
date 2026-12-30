@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 190">
+ <defs>
+  <linearGradient id="smoke" x2="0" y2="1"><stop stop-color="#121e26"/><stop offset=".45" stop-color="#934434"/><stop offset=".74" stop-color="#ff9139"/><stop offset="1" stop-color="#25181b"/></linearGradient>
+  <radialGradient id="heat"><stop stop-color="#fff5a2"/><stop offset=".36" stop-color="#ffac39"/><stop offset="1" stop-color="#ff421a" stop-opacity="0"/></radialGradient>
+  <g id="truss" stroke="#131d21" fill="none">
+   <path d="M0 10H400M0 37H400M0 9l20 28 20-28 20 28 20-28 20 28 20-28 20 28 20-28 20 28 20-28 20 28 20-28 20 28 20-28 20 28 20-28 20 28 20-28 20 28 20-28" stroke-width="5"/>
+   <path d="M25 35V190M78 35V190M322 35V190M375 35V190" stroke-width="11"/>
+  </g>
+ </defs>
+ <path fill="url(#smoke)" d="M0 0h400v190H0z"/>
+ <ellipse cx="198" cy="128" rx="157" ry="97" fill="url(#heat)"/>
+ <path fill="#342325" d="M0 172V74h45V48h16v33h45V53h11v40h27v34h16v45zm400 0V50h-38v16h-46v22h-16V40h-13v41h-10v27h-27v64z"/>
+ <use href="#truss"/>
+ <path d="M171 26v43m58-43v43M155 66h90l-12 44h-66z" stroke="#172128" stroke-width="5" fill="#22252a"/>
+ <path fill="#ffb342" d="M161 76h78v4h-78zM184 112h31l-9 4-2 38h-6l-3-39z"/>
+ <path fill="#131a1d" d="M0 115h100v16h44v26l51-4-89 37H0zm400-7h-60v26h-66v22l-69-3 116 37h79z"/>
+ <ellipse cx="201" cy="154" rx="80" ry="16" fill="url(#heat)"/>
+ <path stroke="#ffcd69" stroke-width="3" d="M168 127l-3-8m59 15 7-11m-50 13-1-4m36 13 3-4m-70-2-9-9m100 7 11-11m-131 8-7-8m162-9 3-7"/>
+</svg>

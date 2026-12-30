@@ -1,6 +1,8 @@
 import * as T from 'three';
 import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
-import {applyHandMaterials} from './handMaterials';
+import {applyHandMaterials,sleeveColour} from './handMaterials';
+import type {MapId} from '../shared/world';
+import type {UniformId} from '../shared/uniforms';
 import {reloadEnvelope} from './viewmodel';
 import {createViewmodelArms} from './viewmodelArms';
 
@@ -8,7 +10,7 @@ import {createViewmodelArms} from './viewmodelArms';
  * Parent is the camera's weapon group, so ADS/recoil/bob apply consistently.
  * update returns true only when the replacement is loaded AND visible.
  */
-export function createFallbackHands(weapon:T.Group){
+export function createFallbackHands(weapon:T.Group,gloved=false){
   const root=new T.Group();root.name='fallback-anatomical-hands';root.visible=false;
   root.position.set(.24,-.23,-.4);root.rotation.y=Math.PI;weapon.add(root);
   let disposed=false,loaded=false,pending=false,index=0,reloadProgress=0;
@@ -25,7 +27,7 @@ export function createFallbackHands(weapon:T.Group){
     try{
       const {scene}=await new GLTFLoader().loadAsync('/shooter/models/viewmodel-hands.glb');
       if(disposed){release(scene);return;}
-      cloth=applyHandMaterials(scene,0x292d30).cloth;
+      cloth=applyHandMaterials(scene,0x292d30,gloved).cloth;
       scene.traverse(object=>{
         object.layers.mask=weapon.layers.mask;
         if(object instanceof T.Mesh){object.castShadow=true;object.receiveShadow=true;}
@@ -47,11 +49,11 @@ export function createFallbackHands(weapon:T.Group){
     arms?.update(aimBlend);
   }
   return {
-    update(weaponIndex:number,team:'de'|'fr',map:string,visible:boolean){
+    update(weaponIndex:number,team:'de'|'fr',map:MapId,visible:boolean,uniform?:UniformId){
       if(disposed)return false;index=weaponIndex;
       if(visible)void load();
       root.visible=visible&&loaded;
-      cloth?.color.setHex(team==='de'?0x292d30:map==='alpine'?0x303b4a:0x62624b);
+      cloth?.color.set(sleeveColour(team,map,uniform));
       pose();return root.visible;
     },
     animatePose(progress:number,aim=0){reloadProgress=progress;aimBlend=aim;pose();},

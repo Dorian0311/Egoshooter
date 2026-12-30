@@ -3,14 +3,19 @@ export const graphicsPresets = {
   performance: { label: 'Flüssig', pixelRatio: 1, shadowSize: 1024, shadowExtent:32, antialias:'fxaa', ao: false, bloom: false },
   high: { label: 'Hoch', pixelRatio: 1.5, shadowSize: 2048, shadowExtent:52, antialias:'smaa', ao: true, bloom: false },
   ultra: { label: 'Ultra', pixelRatio: 2, shadowSize: 4096, shadowExtent:52, antialias:'smaa', ao: true, bloom: true },
+  uhd: { label: '4K · Maximale Details', pixelRatio: 4, shadowSize: 4096, shadowExtent:40, antialias:'smaa', ao: true, bloom: true },
+  temporal: { label: '4K · Temporale Rekonstruktion', pixelRatio: 4, shadowSize: 3072, shadowExtent:32, antialias:'temporal', ao: true, bloom: true },
 } as const;
 export type GraphicsQuality = keyof typeof graphicsPresets;
 // Reset the previous implicit "high" default so existing installations adapt too.
 export const graphicsStorageKey = 'altstadt.graphics.v3';
 export function parseGraphicsQuality(value: unknown): GraphicsQuality {
   if(value===null)return 'auto';
-  return value === 'performance' || value === 'high' || value === 'ultra' || value==='auto' ? value : 'auto';
+  return value === 'performance' || value === 'high' || value === 'ultra' || value==='uhd' || value==='temporal' || value==='auto' ? value : 'auto';
 }
+// Share the highest asset, animation and shadow detail tier with Ultra.
+export function isUhd(quality:GraphicsQuality){return quality==='uhd'||quality==='temporal';}
+export function detailQuality(quality:GraphicsQuality){return isUhd(quality)?'ultra':quality;}
 
 // Slow frames lower resolution quickly; recovering quality needs sustained headroom.
 // Long pauses/loading stalls never become evidence about steady rendering performance.
@@ -54,6 +59,8 @@ export class ResolutionGovernor {
 }
 // Bound total pixels as well as DPR: a 4K monitor must not allocate 8K render targets.
 export function renderPixelRatio(quality: GraphicsQuality, dpr: number, width: number, height: number) {
+  // Supersample smaller windows independently of OS display scaling. Preserve aspect ratio.
+  if(isUhd(quality))return Math.min(graphicsPresets[quality].pixelRatio,3840/Math.max(1,width,height),2160/Math.max(1,Math.min(width,height)));
   const budget = quality==='auto'?1_440_000:quality === 'ultra' ? 8_294_400 : quality === 'high' ? 3_686_400 : 2_073_600;
   return Math.min(Math.max(.5, dpr || 1), graphicsPresets[quality].pixelRatio,
     Math.sqrt(budget / Math.max(1, width * height)));

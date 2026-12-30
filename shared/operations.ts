@@ -6,7 +6,9 @@ import {rockBlocks,rayRock} from './rocks';
 import {freshInjuries,armCount,eyeHeight,eyePosition,isCrawling,hasLost,limbBits,type BodyPart} from './injuries';
 import {parseOperation,type OperationConfig,type Condition} from './operationConfig';
 import {Remains} from './remains';
-import {weapons,ROCKET_ID,REMOTE_CAR_ID} from './weapons';
+import {weapons,ROCKET_ID,REMOTE_CAR_ID,SHOTGUN_ID} from './weapons';
+import {supportsCloseCombat} from './combatMaps';
+import {freightRoutes} from './freight';
 import {islandCourseRadius} from './islandRoute';
 import {CAR_WARNING_MS,createCarCourse,driveCar,parkedCars,parkTrainingCar,type RemoteCar} from './remoteCars';
 import {nearbyBoxes} from './boxIndex';
@@ -109,8 +111,10 @@ export class Operation {
  private enemyStart(world:World,index:number,occupied:Point[]){
   const humans=this.humans.filter(p=>p.connected&&p.hp>0);
   const origin=world.spawns.fr[index%world.spawns.fr.length],points=safePoints(world);
+  const car=this.game.state.freight,line=freightRoutes[world.id];
   let best=points[0],bestScore=-Infinity;
   for(const point of points){
+   if(car&&Math.abs(point.x-car.x)<line.width/2+.75&&Math.abs(point.z-line.z)<line.depth/2+.75)continue;
    const fromHumans=Math.min(...humans.map(p=>Math.hypot(point.x-p.x,point.z-p.z)));
    const fromBots=Math.min(...occupied.map(p=>Math.hypot(point.x-p.x,point.z-p.z)));
    const score=-Math.hypot(point.x-origin[0],point.z-origin[1])
@@ -119,9 +123,13 @@ export class Operation {
   }
   return best;
  }
+ private waveSize(){
+  const s=this.game.state,count=s.operation.wave*2+(s.mapId==='foundry'?2:0);
+  return count*(this.config.kind==='coop'?this.participants:1);
+ }
  private startWave(){
   const s=this.game.state,o=s.operation;o.wave++;o.nextWaveAt=0;this.waveDefeated=this.waveSpawned=0;
-  o.remaining=[2,4,6,8,10][o.wave-1]*(this.config.kind==='coop'?this.participants:1);
+  o.remaining=this.waveSize();
   for(const p of s.players.filter(p=>p.kind==='bot'&&p.team==='fr')){p.hp=0;p.respawnAt=Number.MAX_SAFE_INTEGER;p.connected=false;}
   this.fillWave();
  }
@@ -133,7 +141,7 @@ export class Operation {
   this.game.inputs.delete(p.id);
  }
  private fillWave(){
-  const s=this.game.state,total=[2,4,6,8,10][s.operation.wave-1]*(this.config.kind==='coop'?this.participants:1);
+  const s=this.game.state,total=this.waveSize();
   for(const p of s.players.filter(p=>p.kind==='bot'&&p.team==='fr'&&!p.hp))if(this.waveSpawned<total&&(!p.connected||s.now>=p.respawnAt)){this.spawn(p,this.waveSpawned++);}
  }
  beforeTick(now:number){
@@ -162,7 +170,7 @@ export class Operation {
   }
   const g=this.game,s=g.state,dt=Math.min(.1,Math.max(0,(now-this.lastTick)/1000));this.lastTick=now;
   for(const p of this.actors()){
-   if(p.downedUntil&&now>=p.downedUntil){p.downedUntil=0;this.finalDeath(p,p.injuries.source,p.injuries.weapon,'body',[p.x,p.y+.4,p.z]);}
+   if(p.downedUntil&&now>=p.downedUntil)this.finalDeath(p,p.injuries.source,p.injuries.weapon,'body',[p.x,p.y+.4,p.z],true);
    if(p.hp>0&&p.injuries.bleeding){p.hp=Math.max(0,p.hp-5*dt*this.woundCount(p));if(!p.hp)this.fall(p,p.injuries.source,p.injuries.weapon,'body',[p.x,p.y+eyeHeight(p),p.z]);}
    this.updateTreatment(p);
   }
@@ -179,8 +187,8 @@ export class Operation {
   if(['survival','mission'].includes(this.config.mode)&&!this.humans.some(p=>p.hp>0&&p.connected)&&!this.remains.hasPendingRecovery()){this.finish(false);return;}
   if(this.config.mode==='survival'){
    if(o.nextWaveAt){if(s.now>=o.nextWaveAt){for(const p of this.humans){p.ammoByWeapon=weapons.map(w=>w.mag);p.ammo=p.ammoByWeapon[p.weapon];}this.startWave();}return;}
-   o.remaining=[2,4,6,8,10][o.wave-1]*(this.config.kind==='coop'?this.participants:1)-this.waveDefeated;
-   if(!o.remaining){o.completedWaves=o.wave;if(o.wave===5)this.finish(true);else o.nextWaveAt=s.now+10000;}else this.fillWave();
+   o.remaining=this.waveSize()-this.waveDefeated;
+   if(!o.remaining){o.completedWaves=o.wave;if(o.wave===5)this.finish(true);else o.nextWaveAt=s.now+(s.mapId==='foundry'?5000:10000);}else this.fillWave();
   }
   if(this.config.mode==='mission'){
    const objective=o.objective,point=objective.stage==='extract'?objective.extract:objective.point;
@@ -192,16 +200,27 @@ export class Operation {
  }
  finish(success:boolean){const s=this.game.state;if(s.phase==='finished')return;s.phase='finished';s.winner=success?'de':'fr';s.operation.result=success?'success':'failure';s.persistence='practice';if(success&&this.config.mode==='mission')s.operation.objective.stage='complete';}
  private woundCount(p:Player){return [2,4,8,16].filter(bit=>p.injuries.bleeding&bit).length;}
- damage(target:Player,source:string,weapon:number,damage:number,part:BodyPart,point:[number,number,number],saw=false,origin?:Pick<Point,'x'|'z'>){
+ damage(target:Player,source:string,weapon:number,damage:number,part:BodyPart,point:[number,number,number],saw=false,origin?:Pick<Point,'x'|'z'>,sample=target,variant?:GameEvent['variant']){
   const g=this.game,s=g.state,attacker=this.actor(source);if(!target.hp||target.protectedUntil>s.now&&source!==''||target.id===source||target.kind!=='resident'&&attacker?.team===target.team)return false;
   const bit=limbBits[part];if(bit&&target.injuries.lost&bit)return false;
   damage=this.remains.absorb(target,source,damage,point);if(damage<=0)return true;
   const healthLoss=saw&&part==='head'?target.hp:Math.min(target.hp,damage);
+  const prone=healthLoss===target.hp&&isCrawling(target);
   target.injuries.lastDamageAt=s.now;target.hp-=healthLoss;target.treatment=undefined;
   const zone=part==='head'?'head':part.startsWith('leg')?'legs':'body';
   const from=origin??attacker,dx=from?from.x-point[0]:0,dz=from?from.z-point[2]:0;
   const bearing=Math.hypot(dx,dz)>.0001?Math.atan2(dx,-dz):undefined;
-  g.emit({type:'hit',id:source,target:target.id,weapon,damage,healthLoss,bearing,hitZone:zone,bodyPart:part,point});
+  let trauma:GameEvent['trauma'];
+  if(supportsCloseCombat(s.mapId)&&part==='body'&&damage>=58&&!target.injuries.abdomen&&
+     (weapon===SHOTGUN_ID||weapon===ROCKET_ID||weapon===REMOTE_CAR_ID)){
+   const x=point[0]-sample.x,z=point[2]-sample.z,sin=Math.sin(sample.yaw),cos=Math.cos(sample.yaw);
+   const height=isCrawling(sample)?1.05-x*sin-z*cos:(point[1]-sample.y)/(sample.crouching?.66:1);
+   if(height>=.86&&height<=1.19){
+    trauma='abdomen';
+    target.injuries.abdomen={at:s.now,offset:Math.max(-.064,Math.min(.064,x*cos-z*sin))};
+   }
+  }
+  g.emit({type:'hit',id:source,target:target.id,weapon,damage,healthLoss,bearing,hitZone:zone,bodyPart:part,point,trauma,variant});
   target.injuries.damage[part]=(target.injuries.damage[part]??0)+damage;
   if(part!=='body'&&(saw||part==='head'&&!target.hp||part!=='head'&&target.injuries.damage[part]!>=45)){
    target.injuries.lost|=bit;if(part!=='head')target.injuries.bleeding|=bit;
@@ -209,21 +228,23 @@ export class Operation {
    this.remains.sever(target,part,point,source,weapon);
    g.emit({type:'sever',id:source,target:target.id,weapon,bodyPart:part,hitZone:zone,point});
   }
-  if(!target.hp)this.fall(target,source,weapon,part,point);
+  if(!target.hp){target.strike=undefined;target.stagger=undefined;this.fall(target,source,weapon,part,point,prone,variant);}
   return true;
  }
- private fall(p:Player,source:string,weapon:number,part:BodyPart,point:[number,number,number]){
+ private fall(p:Player,source:string,weapon:number,part:BodyPart,point:[number,number,number],prone=isCrawling(p),variant?:GameEvent['variant']){
   const s=this.game.state;p.injuries.source=source;p.injuries.weapon=weapon;
-  if(this.config.kind==='coop'&&p.kind==='human'&&part!=='head'&&!p.downedUntil){p.downedUntil=s.now+30000;p.respawnAt=Number.MAX_SAFE_INTEGER;p.injuries.bleeding=0;this.game.emit({type:'down',id:source,target:p.id,weapon,point});return;}
-  this.finalDeath(p,source,weapon,part,point);
+  if(this.config.kind==='coop'&&p.kind==='human'&&part!=='head'&&!p.downedUntil){p.downedUntil=s.now+30000;p.respawnAt=Number.MAX_SAFE_INTEGER;p.injuries.bleeding=0;this.game.emit({type:'down',id:source,target:p.id,weapon,point,variant});return;}
+  this.finalDeath(p,source,weapon,part,point,prone,variant);
  }
- private finalDeath(p:Player,source:string,weapon:number,part:BodyPart,point:[number,number,number]){
+ private finalDeath(p:Player,source:string,weapon:number,part:BodyPart,point:[number,number,number],prone:boolean,variant?:GameEvent['variant']){
   const g=this.game,s=g.state,attacker=this.actor(source);p.hp=0;p.downedUntil=0;p.diedAt=s.now;p.deaths++;p.injuries.bleeding=0;
-  this.remains.recordDeath(p);
+  const faceDown=prone&&supportsCloseCombat(s.mapId)&&p.kind!=='resident';
+  if(faceDown)p.prone=true;
+  this.remains.recordDeath(p,faceDown);
   p.respawnAt=p.kind==='resident'||p.kind==='human'&&['survival','mission'].includes(this.config.mode)?Number.MAX_SAFE_INTEGER:s.now+5000;
   if(p.kind!=='resident'&&attacker&&attacker.id!==p.id&&attacker.team!==p.team){attacker.kills++;if(part==='head')attacker.headshots++;s.scores[attacker.team]++;}
   if(this.config.mode==='survival'&&p.kind==='bot'&&p.team==='fr')this.waveDefeated++;
-  g.emit({type:'kill',id:source,target:p.id,weapon,bodyPart:part,hitZone:part==='head'?'head':part.startsWith('leg')?'legs':'body',point});
+  g.emit({type:'kill',id:source,target:p.id,weapon,variant,bodyPart:part,hitZone:part==='head'?'head':part.startsWith('leg')?'legs':'body',point});
  }
  interact(p:Player,value:string):boolean|undefined{
   const g=this.game,s=g.state;if(!p.hp||!p.connected||s.phase!=='playing')return false;

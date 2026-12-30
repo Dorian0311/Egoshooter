@@ -74,18 +74,53 @@ export function createInteriors(scene:T.Scene,world:World){
  const doors=new Map<string,T.Mesh>();
  const lampMaterials:T.MeshStandardMaterial[]=[],lamps:InteriorLamp[]=[];
  const fixtures=interiorFixtures(world);let state=initialInteriors(world);
+ // All twelve mill doors have the same leaf and handle. Keep the two
+ // materials separate: only the wooden leaf casts and receives shadows.
+ const leaves=world.id==='foundry'?fixtures.filter(f=>f.type==='door'):undefined;
+ const instanced=leaves?.length?(()=>{
+  const {w,h,d}=leaves[0].box;
+  if(!leaves.every(f=>f.box.w===w&&f.box.h===h&&f.box.d===d))return;
+  const panels=new T.InstancedMesh(new T.BoxGeometry(w,h,d),wood,leaves.length);
+  const handles=new T.InstancedMesh(new T.BoxGeometry(.18,.05,.08),metal,leaves.length);
+  panels.name='mill-doors';handles.name='mill-handles';
+  panels.castShadow=panels.receiveShadow=true;
+  const pose=new T.Object3D(),handle=new T.Matrix4().makeTranslation(1.4,0,.13);
+  root.add(panels,handles);
+  return {
+   set(index:number,box:Box,open:boolean){
+    pose.position.set(box.x,box.y,box.z);pose.rotation.y=open?Math.PI/2:0;
+    pose.updateMatrix();
+    panels.setMatrixAt(index,pose.matrix);
+    handles.setMatrixAt(index,pose.matrix.multiply(handle));
+   },
+   commit(){
+    panels.instanceMatrix.needsUpdate=handles.instanceMatrix.needsUpdate=true;
+    panels.computeBoundingSphere();handles.computeBoundingSphere();
+   },
+   dispose(){panels.dispose();handles.dispose();}
+  };
+ })():undefined;
  const glass=new T.MeshPhysicalMaterial({color:0xa5c5ba,transparent:true,opacity:.24,roughness:.12,metalness:.1,side:T.DoubleSide,depthWrite:false});materials.push(glass);
  // A pane is a thin surface, not a double-sided box. One pass avoids both
  // redundant transparency layers and per-pane shader-side toggling in Three.
  glass.forceSinglePass=true;
  const panes=createWindowPanes(root,fixtures,glass);
  for(const f of fixtures){
+  if(instanced&&f.type==='door')continue;
   if(f.type==='door'){const o=mesh(doorBox(f,false),alpineDoorWood?signMaterial:wood);doors.set(f.id,o);const handle=new T.Mesh(new T.BoxGeometry(.18,.05,.08),metal);handle.position.set(1.4,0,.13);o.add(handle);}
   if(f.type==='light'){mesh(f.box,paper);box(f.box.x,f.box.y,f.box.z+.07,.06,.12,.03,metal);}
  }
  const floors=new Map<number,T.MeshStandardMaterial>();
+ const millRows=new Map<number,T.Group>();
  world.buildings.forEach((b,index)=>{
-  const room=new T.Group();room.name=`interior-room-${index}`;rooms.push(room);root.add(room);creationTarget=room;
+  // The six mill rooms line the two sides of one short aisle. Share the
+  // fixed furniture within each row. Switchable bulbs keep their materials.
+  let room=millRows.get(b.z);
+  if(!room){
+   room=new T.Group();room.name=`interior-room-${index}`;rooms.push(room);root.add(room);
+   if(world.id==='foundry')millRows.set(b.z,room);
+  }
+  creationTarget=room;
   const floorStyle=index%3===0?0:1;
   let floorMat=floors.get(floorStyle);
   if(!floorMat){
@@ -141,16 +176,21 @@ export function createInteriors(scene:T.Scene,world:World){
  const doorStates=new Map<string,boolean>();
  function sync(next:InteriorState|undefined){
   if(next)state=next;
+  let slot=-1,changed=false;
   for(const fixture of fixtures){
    if(fixture.type==='door'){
+    slot++;
     const open=!!state.doors[fixture.id];
     if(doorStates.get(fixture.id)===open)continue;
     doorStates.set(fixture.id,open);
-    const box=doorBox(fixture,open),mesh=doors.get(fixture.id)!;
+    const box=doorBox(fixture,open);
+    if(instanced){instanced.set(slot,box,open);changed=true;continue;}
+    const mesh=doors.get(fixture.id)!;
     mesh.position.set(box.x,box.y,box.z);mesh.rotation.y=open?Math.PI/2:0;
     mesh.updateMatrix();mesh.matrixAutoUpdate=false;
    }
   }
+  if(changed)instanced?.commit();
   panes.sync(state.broken);
   lampMaterials.forEach((material,n)=>material.emissiveIntensity=state.lights[`light-${n}`]===false?0:1.1);
  }
@@ -166,5 +206,5 @@ export function createInteriors(scene:T.Scene,world:World){
    const room=p?insideBuilding(world,p.x,p.z):-1;dust.visible=room>=0&&state.lights[`light-${room}`]!==false;
    if(room>=0){const b=world.buildings[room],floor=(p?.y??0)>=3.8?4:0;for(let n=0;n<72;n++){dustPositions[n*3]=b.x+Math.sin(n*12.3+time*.00007)*5;dustPositions[n*3+1]=floor+.3+((n*.173+time*.00004)%3);dustPositions[n*3+2]=b.z+Math.cos(n*8.7+time*.0001)*5;}dustGeometry.attributes.position.needsUpdate=true;dustGeometry.boundingSphere!.center.set(b.x,floor+1.8,b.z);}
    shards.update(dt);
-  },dispose(){lighting.dispose();panes.dispose();shards.dispose();root.traverse(o=>{if(o instanceof T.Mesh||o instanceof T.Points)o.geometry.dispose();});materials.forEach(m=>m.dispose());textures.forEach(t=>t.dispose());marks.dispose();root.removeFromParent();}};
+  },dispose(){instanced?.dispose();lighting.dispose();panes.dispose();shards.dispose();root.traverse(o=>{if(o instanceof T.Mesh||o instanceof T.Points)o.geometry.dispose();});materials.forEach(m=>m.dispose());textures.forEach(t=>t.dispose());marks.dispose();root.removeFromParent();}};
 }

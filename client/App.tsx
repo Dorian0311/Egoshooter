@@ -15,13 +15,13 @@ import {uniforms,uniformOptions,type UniformId} from '../shared/uniforms.ts';
 import {CharacterGallery} from './CharacterGallery';
 import {CharacterPicker} from './CharacterPicker';
 import {WeaponPicker} from './WeaponPicker';
-import {validLoadout,type Loadout} from '../shared/weapons';
+import {KNIFE_ID,validLoadout,type Loadout} from '../shared/weapons';
 import {LiveRooms} from './LiveRooms';
 import './mapCards.css';
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Client, type Room } from "@colyseus/sdk";
 import { mergeSnapshot, type SnapshotPacket } from "../shared/protocol.ts";
-import type { Snapshot } from "../shared/game.ts";
+import type { GameEvent, Snapshot } from "../shared/game.ts";
 import {getWorld,mapIds,type MapId} from "../shared/world.ts";
 import type { createScene } from "./scene.ts";
 import {graphicsPresets,graphicsStorageKey,parseGraphicsQuality,type GraphicsQuality} from './graphicsSettings.ts';
@@ -45,6 +45,13 @@ type Stats = {
   history: { id: string; finished_at: string; result: Snapshot }[];
 };
 type Access = { ticket: string; serverUrl: string; playerId: string };
+function attackName(event:GameEvent){
+  const weapon=weapons[event.weapon??0];
+  if(event.variant==='strike')return weapon?.kind==='pistol'?'Griffschlag':'Waffenstoß';
+  if(event.variant==='salvo')return 'Guss 13 · Doppelschuss';
+  return weapon?.name??'Nahkampf';
+}
+
 export default function App({
   accessToken,
   onClose,
@@ -60,14 +67,16 @@ export default function App({
   const feedSequence=useRef(0);
   const [headshotAt,setHeadshotAt]=useState(0);
   const keyLabel=useCallback((action:keyof typeof settings.bindings)=>settings.bindings[action].replace('Key','').replace('Digit',''),[settings.bindings]);
+  const [uhdStart]=useState(()=>String(import.meta.env.VITE_SHOOTER_PREVIEW)==='true'&&new URLSearchParams(location.search).get('foundry')==='uhd');
   const [graphicsQuality,setGraphicsQuality]=useState<GraphicsQuality>(()=>{
+    if(uhdStart)return 'uhd';
     try{return parseGraphicsQuality(localStorage.getItem(graphicsStorageKey));}catch{return 'auto';}
   });
   const [access, setAccess] = useState<Access | null>(null),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [preparingGraphics, setPreparingGraphics] = useState(false),
-    [selectedMap,setSelectedMap]=useState<MapId>("storm"),
+    [selectedMap,setSelectedMap]=useState<MapId>(uhdStart?"foundry":"storm"),
     [preferredUniform,setPreferredUniform]=useState<UniformId | "">(()=>{try{const saved=localStorage.getItem('altstadt-character');return saved&&Object.hasOwn(uniforms,saved)?saved as UniformId:"";}catch{return "";}}),
     [snapshot, setSnapshot] = useState<Snapshot | null>(null),
     [code, setCode] = useState(
@@ -161,8 +170,11 @@ export default function App({
         pendingTrainingReady.current = null;
         currentRoom.send("ready",true);
       };
-      setPreparingGraphics(!!gameScene.civilianShaderReady);
-      if (gameScene.civilianShaderReady) void gameScene.civilianShaderReady.then(() => {
+      // The foundry's first wave is already in sight at spawn. Wait for the
+      // room's initial actor rigs and world draw before starting its countdown.
+      const preparation = snapshot.mapId === "foundry" ? gameScene.worldPrepared : gameScene.civilianShaderReady;
+      setPreparingGraphics(!!preparation);
+      if (preparation) void preparation.then(() => {
         if (scene.current !== gameScene) return;
         setPreparingGraphics(false);
         sendTrainingReady();
@@ -173,8 +185,9 @@ export default function App({
   }, [!!snapshot,snapshot?.mapId]);
   useEffect(()=>{
     scene.current?.setQuality(graphicsQuality);
+    if(uhdStart&&graphicsQuality==='uhd')return;
     try{localStorage.setItem(graphicsStorageKey,graphicsQuality);}catch{/* Session-only preference if storage is unavailable. */}
-  },[graphicsQuality]);
+  },[graphicsQuality,uhdStart]);
   useEffect(()=>{scene.current?.setSettings(settings);try{localStorage.setItem(settingsKey,JSON.stringify(settings));}catch{/* Session only. */}},[settings]);
   useEffect(()=>{scene.current?.setEnabled(!settingsOpen&&!connection&&!highlight);},[settingsOpen,connection,!!snapshot,!!highlight]);
   useEffect(()=>{
@@ -206,7 +219,7 @@ export default function App({
   async function connect(create: boolean,training=false,chosenUniform=preferredUniform,operation?:OperationConfig,loadout?:Loadout) {
     if (!access || busy) return;
     if (!chosenUniform) {setError("Bitte wähle zuerst deinen Charakter aus.");return;}
-    if(!validLoadout(loadout,chosenUniform)){setError("Bitte genau fünf unterschiedliche Waffen auswählen.");return;}
+    if(!validLoadout(loadout,chosenUniform,selectedMap)){setError("Bitte genau fünf unterschiedliche Waffen auswählen.");return;}
     setBusy(true);
     setError("");
     try {
@@ -254,14 +267,14 @@ export default function App({
         }).reverse();
         if(newLife||damage.length)setHits(old=>[...damage,...(newLife?[]:old.filter(hit=>s.now-hit.at<4000))].slice(0,3));
         if(own?.hp)setDeathReason('');
-        const newKills=freshEvents.filter(e=>e.type==='kill').map(e=>{const victim=[...s.players,...s.npcs].find(p=>p.id===e.target)??s.corpses.find(c=>c.sourceId===e.target&&(!e.life||c.sourceLife===e.life));return {key:++feedSequence.current,killer:s.players.find(p=>p.id===e.id)?.name??(e.id?'Spieler':'Umwelt'),victim:victim?.name??'Spieler',victimUniform:victim?.uniform??'de-field',showFace:!!victim&&victim.kind!=='resident',weapon:weapons[e.weapon??0]?.name??'Nahkampf',headshot:e.hitZone==='head',mine:e.id===access.playerId,friendly:s.players.find(p=>p.id===e.id)?.team===own?.team,at:s.now};});
+        const newKills=freshEvents.filter(e=>e.type==='kill').map(e=>{const victim=[...s.players,...s.npcs].find(p=>p.id===e.target)??s.corpses.find(c=>c.sourceId===e.target&&(!e.life||c.sourceLife===e.life));return {key:++feedSequence.current,killer:s.players.find(p=>p.id===e.id)?.name??(e.id?'Spieler':'Umwelt'),victim:victim?.name??'Spieler',victimUniform:victim?.uniform??'de-field',showFace:!!victim&&victim.kind!=='resident',weapon:attackName(e),headshot:e.hitZone==='head',mine:e.id===access.playerId,friendly:s.players.find(p=>p.id===e.id)?.team===own?.team,at:s.now};});
         setKillfeed(old=>{
           if(!newKills.length&&!old.some(e=>s.now-e.at>=6500))return old;
           return [...old.filter(e=>s.now-e.at<6500),...newKills].slice(-4);
         });
         for(const event of freshEvents){
-          if(event.type==='kill'&&event.id===access.playerId&&event.hitZone==='head')setHeadshotAt(s.now);
-          if(event.type==='kill'&&event.target===access.playerId)setDeathReason(event.id?`Besiegt von ${s.players.find(p=>p.id===event.id)?.name??'Spieler'} mit ${weapons[event.weapon??0]?.name??'Nahkampf'}`:'Durch Umweltschaden gefallen');
+          if(event.type==='kill'&&event.id===access.playerId&&event.hitZone==='head'&&event.weapon!==KNIFE_ID)setHeadshotAt(s.now);
+          if(event.type==='kill'&&event.target===access.playerId)setDeathReason(event.id?`Besiegt von ${s.players.find(p=>p.id===event.id)?.name??'Spieler'} mit ${attackName(event)}`:'Durch Umweltschaden gefallen');
         }
         last.current = s;
         setSnapshot(s);
@@ -323,12 +336,12 @@ export default function App({
   </>,[active,health,hasShield,shield,kills,deaths,sprinting,exhausted,stamina]);
   const defeated=killfeed.filter(item=>item.mine&&item.showFace&&snapshot&&snapshot.now-item.at<4500).at(-1);
   return (
-    <div ref={gameRoot} className={`city-app ${active?"city-playing":""} ${!snapshot?"city-lobby":""}`}>
+    <div ref={gameRoot} className={`city-app ${active?"city-playing":""} ${!snapshot?"city-lobby":""} ${uhdStart&&snapshot&&graphicsQuality==='uhd'?'city-uhd':''}`}>
       <ReleaseNotes/>
       {snapshot && <canvas ref={canvas} className="city-canvas" />}
       {showCommander&&(!snapshot||snapshot.phase==='waiting'||snapshot.phase==='finished')&&<Suspense fallback={null}><CommanderEasterEgg onClose={()=>setShowCommander(false)}/></Suspense>}
       {settingsOpen&&<GameSettingsPanel value={settings} onChange={setSettings} onClose={()=>setSettingsOpen(false)} graphics={{value:graphicsQuality,onChange:setGraphicsQuality}} onLeave={snapshot?()=>void leaveGame():undefined}/>}
-      {startIntent&&!snapshot&&(!choosingWeapons?<CharacterPicker map={selectedMap} value={preferredUniform} onClose={()=>{setStartIntent(null);setChoosingWeapons(false);}} onSelect={id=>{setPreferredUniform(id);setError('');setChoosingWeapons(true);}}/>:preferredUniform&&<WeaponPicker island={selectedMap==='storm'} uniform={preferredUniform} busy={busy} error={error} onBack={()=>setChoosingWeapons(false)} onClose={()=>{setStartIntent(null);setChoosingWeapons(false);}} onStart={loadout=>void connect(startIntent.create,startIntent.training,preferredUniform,startIntent.operation,loadout)}/>)}
+      {startIntent&&!snapshot&&(!choosingWeapons?<CharacterPicker map={selectedMap} value={preferredUniform} onClose={()=>{setStartIntent(null);setChoosingWeapons(false);}} onSelect={id=>{setPreferredUniform(id);setError('');setChoosingWeapons(true);}}/>:preferredUniform&&<WeaponPicker foundry={selectedMap==='foundry'} island={selectedMap==='storm'} uniform={preferredUniform} busy={busy} error={error} onBack={()=>setChoosingWeapons(false)} onClose={()=>{setStartIntent(null);setChoosingWeapons(false);}} onStart={loadout=>void connect(startIntent.create,startIntent.training,preferredUniform,startIntent.operation,loadout)}/>)}
       {snapshot&&(scoreboardOpen||scoreboardHeld)&&<MatchScoreboard snapshot={snapshot} playerId={access?.playerId} onClose={()=>{setScoreboardOpen(false);setScoreboardHeld(false);}}/>}
       {active&&!!me?.rockets&&<div className="rocket-count">{keyLabel('rocket')} · Stielraketen: {me.rockets}</div>}
       {loadoutDisplay}
@@ -344,26 +357,27 @@ export default function App({
           <section className="lobby-maps" aria-label="Spielwelt und Karte">
           <div className="lobby-wordmark"><strong>EISERNE FRONT</strong><span>OPERATION 1945</span><small>EINZELSPIELER · KOOP · TEAM-DEATHMATCH</small></div>
           <div className="city-kicker">
-            VIER SCHAUPLÄTZE. DEINE TAKTIK.
+            FÜNF SCHAUPLÄTZE. DEINE TAKTIK.
           </div>
           <h1>
-            <span>Vier Fronten.</span>
+            <span>Fünf Fronten.</span>
             <br />
             <em>Dein Einsatz.</em>
           </h1>
           <p>
-            Inselposten, Güterviertel, Rheinbrücke und Gebirgspass.
+            Inselposten, Güterviertel, Rheinbrücke, Gebirgspass und Gießerei.
             <br />
-            Vier Karten. Taktische Gefechte mit bis zu acht Spielern.
+            Fünf Karten. Taktische Gefechte mit bis zu acht Spielern.
           </p>
           <div className="theme-picker" role="group" aria-label="Spielwelt">
             <button aria-pressed={selectedMap==='storm'} onClick={()=>setSelectedMap('storm')}>Island</button>
-            <button aria-pressed={selectedMap!=='storm'} onClick={()=>{if(selectedMap==='storm')setSelectedMap('frontline');}}>Zeitreise</button>
+            <button aria-pressed={selectedMap!=='storm'&&selectedMap!=='foundry'} onClick={()=>{if(selectedMap==='storm'||selectedMap==='foundry')setSelectedMap('frontline');}}>Zeitreise</button>
+            <button aria-pressed={selectedMap==='foundry'} onClick={()=>setSelectedMap('foundry')}>Massaker</button>
           </div>
-          <div className="city-map-picker">{mapIds.filter(id=>(id==='storm')===(selectedMap==='storm')).map(id=><button key={id} aria-pressed={selectedMap===id} className={`city-map-${id} ${selectedMap===id?"selected":""}`} onClick={()=>setSelectedMap(id)}><span className={`map-preview map-preview-${id}`} aria-hidden="true"/><span className="map-card-copy"><strong>{getWorld(id).name}</strong><small>{getWorld(id).subtitle}</small></span></button>)}</div>
+          <div className="city-map-picker">{mapIds.filter(id=>id===selectedMap||![id,selectedMap].some(m=>m==='storm'||m==='foundry')).map(id=><button key={id} aria-pressed={selectedMap===id} className={`city-map-${id} ${selectedMap===id?"selected":""}`} onClick={()=>setSelectedMap(id)}><span className={`map-preview map-preview-${id}`} aria-hidden="true"/><span className="map-card-copy"><strong>{getWorld(id).name}</strong><small>{getWorld(id).subtitle}</small></span></button>)}</div>
           </section>
           <section className="lobby-play" aria-label="Einsatz und Spieloptionen">
-          <OperationSetup island={selectedMap==='storm'} busy={!access||busy} onStart={operation=>setStartIntent({create:true,training:operation.kind==='solo',operation})}/>
+          <OperationSetup key={selectedMap==='foundry'?'foundry':'default'} foundry={selectedMap==='foundry'} island={selectedMap==='storm'} busy={!access||busy} onStart={operation=>setStartIntent({create:true,training:operation.kind==='solo',operation})}/>
 
           <div className="city-actions">
             <button
@@ -400,7 +414,7 @@ export default function App({
             Community-Rangliste & persönliche Statistik
           </button>
           <aside><a href="https://polyhaven.com" target="_blank" rel="noreferrer">Powered by Poly Haven · CC0-Materialien</a> · <a href="/shooter/models/realistic/CREDITS.txt" target="_blank" rel="noreferrer">Modellnachweise</a><br/>
-            {keyLabel("forward")}/{keyLabel("left")}/{keyLabel("back")}/{keyLabel("right")} Bewegung · Maus Zielen · {keyLabel("reload")} Nachladen · {keyLabel("weapon1")}/{keyLabel("weapon2")}/{keyLabel("weapon3")}/{keyLabel("weapon4")}/{keyLabel("weapon5")} Waffen · {keyLabel("crouch")} Ducken · {keyLabel("prone")} Kriechen (halten) · {keyLabel("rocket")} Stielrakete · {keyLabel("sprint")} Sprint · {keyLabel("interact")} Benutzen · Esc Maus freigeben
+            {keyLabel("forward")}/{keyLabel("left")}/{keyLabel("back")}/{keyLabel("right")} Bewegung · Maus Zielen · {keyLabel("strike")} Nahkampfschlag · {selectedMap!=='storm'&&<>{keyLabel("salvo")} Guss 13 Doppelschuss · </>}{keyLabel("reload")} Nachladen · {keyLabel("weapon1")}/{keyLabel("weapon2")}/{keyLabel("weapon3")}/{keyLabel("weapon4")}/{keyLabel("weapon5")} Waffen · {keyLabel("crouch")} Ducken · {keyLabel("prone")} Kriechen (halten) · {keyLabel("rocket")} Stielrakete · {keyLabel("sprint")} Sprint · {keyLabel("interact")} Benutzen · Esc Maus freigeben
           </aside>
           </section>
         </main>
@@ -412,7 +426,7 @@ export default function App({
             <span>
               {active
                 ? snapshot.endsAt===0?"∞":`${Math.floor(Math.max(0,snapshot.endsAt-snapshot.now)/60000)}:${String(Math.floor(Math.max(0,snapshot.endsAt-snapshot.now)/1000)%60).padStart(2,"0")}`
-                : "ALTSTADT"}
+                : snapshot.mapId==="foundry"?"GIESSEREI 13":"ALTSTADT"}
               <small>{snapshot.operation.config.mode==='battle'?'50 ABSCHÜSSE · 10 MINUTEN':modeLabels[snapshot.operation.config.mode].toUpperCase()}</small>
             </span>
             <strong>{snapshot.scores.fr} {getWorld(snapshot.mapId).opponentCode}</strong>

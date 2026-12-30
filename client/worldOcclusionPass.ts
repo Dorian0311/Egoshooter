@@ -4,10 +4,12 @@ import {createRoomNormalProxies} from './roomNormalProxies';
 import {fixedRooms} from './staticRoomCulling';
 import {WorldNormalSelection} from './worldNormalSelection';
 import {createDepthReconstructedMaterial} from './depthReconstructedAO';
+import {depthRanges} from './depthRanges';
 
 /** Only visible points and lines need a visibility override in the normal/depth pass. */
 export class WorldOcclusionPass extends SSAOPass {
   private depthNormals?: ReturnType<typeof createDepthReconstructedMaterial>;
+  private intervals?: ReturnType<typeof depthRanges>;
   private readingWorldDepth = false;
   private selection?: WorldNormalSelection;
   private worldFrame = -1;
@@ -76,6 +78,11 @@ export class WorldOcclusionPass extends SSAOPass {
     this.ssaoMaterial = this.depthNormals;
     this.ssaoMaterial.uniforms.tDepth.value = depth;
     try {
+      const bounds=this.intervals;
+      if(bounds&&bounds.prepare(depth,readBuffer.width,readBuffer.height)){
+        this.renderPass(renderer,bounds.prepass,bounds.buffer);
+        this.ssaoMaterial=bounds.sample;
+      }
       super.render(...args);
     } finally {
       this.readingWorldDepth = false;
@@ -85,9 +92,11 @@ export class WorldOcclusionPass extends SSAOPass {
     }
   }
 
-  prepareWorldDepth() {
+  prepareWorldDepth(compareInViewSpace=false,intervals=false) {
     if (!(this.camera instanceof PerspectiveCamera)) return false;
-    this.depthNormals ??= createDepthReconstructedMaterial(this.ssaoMaterial);
+    this.depthNormals ??= createDepthReconstructedMaterial(this.ssaoMaterial,compareInViewSpace);
+    if(intervals&&this.depthNormals)this.intervals??=depthRanges(this.depthNormals);
+    else if(this.intervals){this.intervals.dispose();this.intervals=undefined;}
     return !!this.depthNormals;
   }
 
@@ -144,6 +153,7 @@ export class WorldOcclusionPass extends SSAOPass {
   }
 
   override dispose() {
+    this.intervals?.dispose();
     this.depthNormals?.dispose();
     this.roomNormals?.dispose();
     super.dispose();

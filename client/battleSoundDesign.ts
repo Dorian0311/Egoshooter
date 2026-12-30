@@ -1,15 +1,22 @@
-/** Original procedural foley. Built once per variation, never in the render loop. */
-export type FootMaterial='stone'|'wood'|'metal'|'earth';
-export type SoundName='rifle'|'pistol'|'smg'|'g36'|'earth'|'stone'|'wood'|'metal'|'glass'|
- 'step-stone'|'step-wood'|'step-metal'|'step-earth'|'flesh'|'sever'|'harvest'|
- 'body'|'swing'|'throw'|'reload-out'|'reload-in'|'bolt'|'equip'|'door'|'confirm'|'hurt'|'pickup'|'bandage'|'saw'|'blast'|'rocket'|'surf'|'rc-engine'|'rc-warning';
+import {gunProfiles,isGunVoice,type GunVoice} from './weaponAudio';
 
+/** Original procedural foley, also available before the weapon bank is decoded. */
+export type FootMaterial='stone'|'wood'|'metal'|'earth';
+export type SoundName=GunVoice|'saw-bite'|'earth'|'stone'|'wood'|'metal'|'glass'|
+ 'step-stone'|'step-wood'|'step-metal'|'step-earth'|'flesh'|'sever'|'harvest'|
+ 'body'|'swing'|'throw'|'reload-out'|'reload-in'|'bolt'|'equip'|'door'|'confirm'|'hurt'|'pickup'|'bandage'|'saw'|'blast'|'rocket'|'surf'|'rc-engine'|'rc-warning'|
+ 'blade-draw'|'cloth-grip'|'blade-release'|'haul'|'signal-bell'|'rail-brake';
+
+// Keep the original foley seed positions stable when adding gun profiles.
+const {rifle,pistol,smg,g36,...newGuns}=Object.fromEntries(Object.entries(gunProfiles).map(([name,p])=>[name,p.ms/1000])) as Record<GunVoice,number>;
 export const soundDurations:Record<SoundName,number>={
- rifle:1.15,pistol:.65,smg:.45,g36:.85,earth:.24,stone:.3,wood:.34,metal:.65,glass:1.05,
+ rifle,pistol,smg,g36,earth:.24,stone:.3,wood:.34,metal:.65,glass:1.05,
  'step-stone':.24,'step-wood':.3,'step-metal':.4,'step-earth':.28,
  flesh:.34,sever:.85,harvest:1.35,body:.48,swing:.3,throw:.3,
  'reload-out':.3,'reload-in':.35,bolt:.32,equip:.28,door:.55,confirm:.09,hurt:.5,pickup:.25,bandage:.65,saw:1,
  blast:.86,rocket:.58,surf:4,'rc-engine':1,'rc-warning':.84,
+ 'blade-draw':.38,'cloth-grip':.43,'blade-release':.76,'saw-bite':.257,...newGuns,
+ haul:1,'signal-bell':1.49,'rail-brake':.68,
 };
 
 export function designSound(name:SoundName,sampleRate:number,variant=0):Float32Array{
@@ -40,14 +47,20 @@ export function designSound(name:SoundName,sampleRate:number,variant=0):Float32A
   const bubbles=Math.ceil(length*38);
   for(let n=0;n<bubbles;n++){const when=at+random()*length*.9;const f=180+random()*900;tone(when,.025+random()*.065,(.09+random()*.16)*strength,f,f*(.16+random()*.2),4,2);}
  }
- if(['rifle','pistol','smg','g36'].includes(name)){
-  const rifle=name==='rifle',small=name==='pistol',auto=name==='smg',body=rifle?105:small?170:auto?155:125;
-  noise(0,.016,1.5,1800,5,true); // supersonic crack
-  noise(.002,rifle?.22:small?.095:.12,1.3,rifle?2800:4200,7);
-  tone(.002,rifle?.24:.15,.95,body*variation,42,6,.3);
-  noise(.012,rifle?.42:.24,.55,450,6);
-  for(const [delay,level] of [[.055,.22],[.12,.13],[.205,.07]] as const)noise(delay,rifle?.65:.33,level,1900,5);
-  clack(rifle?.24:.045,.21);if(rifle){clack(.52,.3);clack(.68,.22);}
+ if(isGunVoice(name)){
+  const {body,edge,cycle,tail}=gunProfiles[name];
+  noise(0,.016,1.5,edge*.51,5,true);
+  noise(.002,tail,1.3,edge,7);
+  tone(.002,tail,.95,body*variation,body*.4,6,.3);
+  noise(.012,tail*1.6,.6,body*4,6);
+  for(const [delay,level] of [[.055,.22],[.12,.13],[.205,.07]] as const)noise(delay,tail*2.7,level,edge*.58,5);
+  clack(cycle,.27);
+  if(name==='rifle'||name==='zf39'){clack(cycle+.21,.34);clack(cycle+.46,.27);}
+  if(name==='guss13'){noise(.011,.25,1.4,1450,7);tone(.019,.34,.65,96,39,7,.55);noise(.12,1.2,.36,810,5);}
+  if(name==='mg42'||name==='mp34')tone(cycle,.13,.18,name==='mg42'?2140:936,730,6);
+ }else if(name==='saw-bite'){
+  noise(0,.24,.8,2630,2,false,145*variation);noise(.007,.23,.7,530,2,false,76);
+  for(let i=0;i<8;i++)clack(.016*i+.005*random(),.35);
  }else if(name==='surf'){
   noise(0,3.85,.73,420,1.4);noise(.2,3.3,.4,1550,2.8);
   noise(1.35,2.6,.48,620,2.3);noise(2.4,1.55,.26,1700,2.1);
@@ -56,6 +69,25 @@ export function designSound(name:SoundName,sampleRate:number,variant=0):Float32A
    const angle=2*Math.PI*i/out.length;
    out[i]=.55*Math.sin(72*angle)+.19*Math.sin(144*angle)+.08*Math.sin(216*angle);
   }
+ }else if(name==='haul'){
+  // Integer partials on a common period. Rate follows actual travel speed.
+  for(let i=0;i<out.length;i++){
+   const a=2*Math.PI*i/(out.length-1),mesh=Math.sin(6*a)*.12;
+   const rumble=.3*Math.sin(52*a+mesh)+.16*Math.sin(105*a)+.11*Math.sin(156*a);
+   const bearing=.046*Math.sin(309*a+3*mesh)+.026*Math.sin(464*a)+.018*Math.sin(619*a);
+   out[i]=(rumble+bearing)*(.81+.1*Math.cos(3*a)+.09*Math.cos(19*a));
+  }
+  out[out.length-1]=0;
+ }else if(name==='signal-bell'){
+  for(const time of [0,.62]){
+   noise(time,.034,.48,3250,4);
+   for(const [hz,gain] of [[564,.42],[1193,.23],[1771,.13],[2926,.088]]){
+    tone(time,.86,gain,hz,hz,3.8);tone(time+.002,.78,gain*.46,hz+3.1,hz+3.1,4.3);
+   }
+  }
+ }else if(name==='rail-brake'){
+  noise(0,.63,.36,3150,2,true);noise(.23,.35,.53,780,3);
+  tone(.03,.46,.23,1204,890,3,.2);tone(.25,.34,.44,170,57,3);tone(.334,.27,.25,291,190,4);
  }else if(name==='rc-warning'){
   tone(0,.15,.8,860,980,1);tone(.28,.15,.83,1020,1160,1);tone(.55,.24,.95,1260,1540,1);
  }else if(name==='blast'){
@@ -73,7 +105,23 @@ export function designSound(name:SoundName,sampleRate:number,variant=0):Float32A
   if(kind==='metal')for(const f of [390,710,1250])tone(.004,.32,.11,f,f*.96,7);
   if(kind==='earth')for(let i=0;i<14;i++)noise(.025+random()*.12,.009+random()*.02,.17,4000,4);
  }else if(name==='flesh'){tone(0,.14,.75,140,48,5,.8);wet(.005,.28,.85);noise(0,.028,.5,2900);}
- else if(name==='sever'||name==='harvest'){
+ else if(name==='blade-draw'){
+  noise(0,.19,.29,1240,1.3,false,61*variation);
+  noise(.054,.16,.32,2380,1.7,true);
+  for(const f of [2310,3280,5040])tone(.13,.21,.076,f*variation,f*1.03,5);
+  clack(.181,.26);
+ }else if(name==='cloth-grip'){
+  noise(0,.24,.63,1220,1.5,false,24*variation);
+  noise(.066,.15,.28,3100,1.8,false,60*variation);
+  tone(.074,.21,.43,133*variation,53,4,.63);
+  noise(.148,.24,.39,860,2.1,false,29*variation);
+ }else if(name==='blade-release'){
+  // The accent is on the animation marker. Follow it with shorter
+  // splashes, leaving silence before the later floor contact.
+  noise(0,.082,.85,3600,3.8);tone(.005,.15,.72,167*variation,53,5,.62);
+  wet(.008,.33,1);wet(.193,.25,.68);wet(.397,.22,.33);
+  for(let n=0;n<6;n++)noise(.031+n*.025+random()*.02,.028,.54,1940+random()*2670);
+ }else if(name==='sever'||name==='harvest'){
   const harvest=name==='harvest',tear=harvest?.75:.38;
   wet(0,tear,1);noise(.01,tear,.8,2600,1.2,false,110);
   for(let i=0;i<(harvest?13:7);i++){const at=.025+i*tear/(harvest?14:8)+random()*.018;noise(at,.025,.7,3800);tone(at,.06,.3,320+random()*420,90,7,.8);}
@@ -100,7 +148,7 @@ export function designSound(name:SoundName,sampleRate:number,variant=0):Float32A
   for(let i=0;i<out.length;i++){const t=i/sampleRate,phase=2*Math.PI*73*t;out[i]=(.4*Math.sin(phase)+.22*Math.sin(phase*2)+.15*Math.sin(phase*3)+.08*Math.sin(phase*7))*(.8+.2*Math.sin(2*Math.PI*29*t));}
  }
  // Preserve transients and headroom; silent tail and DC removal prevent clicks.
- if(name!=='saw'&&name!=='rc-engine'){
+ if(name!=='saw'&&name!=='rc-engine'&&name!=='haul'){
   let mean=0;for(const value of out)mean+=value;mean/=out.length;
   for(let i=0;i<out.length;i++){const fade=Math.min(1,i/(sampleRate*.001),(out.length-1-i)/(sampleRate*.012));out[i]=(out[i]-mean)*fade;}
  }

@@ -4,7 +4,7 @@ import { ShaderMaterial, type WebGLRenderer } from 'three';
 import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import { skipRedundantSmaaClears } from '../client/smaaClears';
 
-test('SMAA clears only the edge attachment to zero and restores renderer state', () => {
+for(const sparse of [false,true])test('SMAA clears discarded pixels to zero and restores renderer state, sparse weights '+sparse, () => {
   const edges = new ShaderMaterial(), weights = new ShaderMaterial(), blend = new ShaderMaterial();
   const quad = new FullScreenQuad(edges);
   const maskClears: number[][] = [];
@@ -19,7 +19,7 @@ test('SMAA clears only the edge attachment to zero and restores renderer state',
     clears.push(r.autoClear);
     if (fail) throw Error('interrupted draw');
   };
-  skipRedundantSmaaClears({ fsQuad: quad, materialWeights: weights, materialBlend: blend });
+  skipRedundantSmaaClears({ fsQuad: quad, materialWeights: weights, materialBlend: blend },sparse);
   for (const material of [edges, weights, blend]) {
     quad.material = material;
     quad.render(renderer);
@@ -28,7 +28,8 @@ test('SMAA clears only the edge attachment to zero and restores renderer state',
     assert.equal(material.depthWrite, material === edges);
   }
   assert.deepEqual(clears, [false, false, false]);
-  assert.deepEqual(maskClears, [[gl.COLOR, 0, 0, 0, 0, 0]]);
+  const zero=[gl.COLOR,0,0,0,0,0];
+  assert.deepEqual(maskClears, sparse?[zero,zero]:[zero]);
   fail = true;
   for (const value of [true, false]) {
     renderer.autoClear = value;

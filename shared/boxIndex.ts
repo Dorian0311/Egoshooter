@@ -12,7 +12,10 @@ export function nearbyBoxes(boxes:readonly Box[],minX:number,minZ:number,maxX:nu
   index={length:boxes.length,cells:new Map(),queries:new Map()};
   for(let n=0;n<boxes.length;n++){
    const box=boxes[n];
-   for(let x=Math.floor((box.x-box.w/2)/cellSize);x<=Math.floor((box.x+box.w/2)/cellSize);x++)
+   // Index the complete travel interval once. Narrow-phase tests read
+   // the current x coordinate from the same per-room box object.
+   const left=box.sweepX?.[0]??box.x-box.w/2,right=box.sweepX?.[1]??box.x+box.w/2;
+   for(let x=Math.floor(left/cellSize);x<=Math.floor(right/cellSize);x++)
     for(let z=Math.floor((box.z-box.d/2)/cellSize);z<=Math.floor((box.z+box.d/2)/cellSize);z++){
      const key=`${x},${z}`,cell=index.cells.get(key)??[];cell.push(n);index.cells.set(key,cell);
     }

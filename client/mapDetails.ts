@@ -432,7 +432,9 @@ export function createMapDetails(scene:T.Scene,world:World,get:(color:string)=>T
   // Only plain uniform colours can share vertex tint. Patinated station masonry has its own shader.
   const tintable=new Set([...colors.values()].filter(m=>m.onBeforeCompile===T.Material.prototype.onBeforeCompile&&
     !Object.values(m).some(value=>value instanceof T.Texture)));
-  batchStaticMeshes(root,new Set(),64,tintable);
+  // The compact hall straddles both grid axes. Otherwise each material
+  // is submitted up to four times even from the centre of the same room.
+  batchStaticMeshes(root,new Set(),world.id==='foundry'?Infinity:64,tintable);
   if(island)shareStaticTintMaterials(root);
   const wetGround=roadSurface?dampSurface(roadSurface):war&&terrain?dampSurface(terrain.mesh.material,.67):
     world.id==='cologne'?dampSurface(get('#77766b'),.78):undefined;

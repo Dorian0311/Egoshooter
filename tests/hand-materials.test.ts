@@ -1,7 +1,19 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Group,Mesh,BoxGeometry,MeshStandardMaterial,ShaderLib,ShaderChunk,type WebGLRenderer} from 'three';
-import {applyHandMaterials} from '../client/handMaterials.ts';
+import {applyHandMaterials,sleeveColour} from '../client/handMaterials.ts';
+import {uniforms} from '../shared/uniforms';
+
+test('time travel sleeves match the selected jacket independently of the weapon',()=>{
+ for(const map of ['frontline','cologne','alpine'] as const){
+  for(const id of ['de-greatcoat','de-panzer','de-field','de-ss','us-field','fr-alpine','fr-liberation'] as const){
+   assert.equal(sleeveColour(id.startsWith('de-')?'de':'fr',map,id),uniforms[id].color);
+  }
+ }
+ assert.equal(sleeveColour('de','foundry','de-field'),0x496074);
+ assert.equal(sleeveColour('fr','storm','task-sand'),0x62624b);
+});
+
 test('both hands share skin and both sleeves share cloth; shared source materials are retained',()=>{
  const root=new Group(),source=new MeshStandardMaterial(),geometry=new BoxGeometry();
  let disposed=0;source.addEventListener('dispose',()=>disposed++);

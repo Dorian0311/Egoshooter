@@ -2,6 +2,28 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Color, Group, HalfFloatType, LineSegments, Mesh, PerspectiveCamera, Points, RedFormat, RGBAFormat, Scene, UnsignedByteType, Vector4, WebGLRenderTarget, type WebGLRenderer } from 'three';
 import { WorldOcclusionPass } from '../client/worldOcclusionPass';
+import {createDepthReconstructedMaterial} from '../client/depthReconstructedAO';
+
+test('mill occlusion compares all 24 taps in view space at the original physical distances', () => {
+  const pass=new WorldOcclusionPass(new Scene(),new PerspectiveCamera(72,16/9,.08,350),4,4,24);
+  const depth=createDepthReconstructedMaterial(pass.ssaoMaterial,true)!;
+  try {
+    assert.equal(depth.defines.KERNEL_SIZE,24);
+    assert.equal(depth.uniforms.kernel.value,pass.ssaoMaterial.uniforms.kernel.value);
+    assert.match(depth.fragmentShader,/delta > range.x && delta < range.y/);
+    assert.match(depth.fragmentShader,/getViewZ\(texture2D\(tDepth,samplePointUv\).x\) - samplePoint.z/);
+    assert.ok(depth.fragmentShader.indexOf('vec2 range =')<depth.fragmentShader.indexOf('i < KERNEL_SIZE'));
+    for (const far of [24,350]) {
+      const near=.08,span=far-near,min=.001*(350-near)/span,max=.025*(350-near)/span;
+      const linear=(z:number)=>(z+near)/(near-far);
+      for (const z of [-.08,-1,-10,-20]) for (const offset of [-1,0,.349,.35,1,8.747,8.749,12]) {
+        const sample=z-offset;
+        const delta=linear(sample)-linear(z);
+        assert.equal(z-sample>min*span&&z-sample<max*span,delta>min&&delta<max);
+      }
+    }
+  } finally {depth.dispose();pass.dispose();}
+});
 
 test('switching AO normal precision reallocates only on changes and retains depth sampling', () => {
   const pass = new WorldOcclusionPass(new Scene(), new PerspectiveCamera(), 4, 4, 4);

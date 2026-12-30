@@ -1,6 +1,7 @@
 import * as T from 'three';
 import type {GraphicsQuality} from './graphicsSettings';
 import {createDistanceBody} from './bodyDistance';
+import {fieldDistance} from './fieldDistance';
 
 /** Fixed-quality presets resolve details in drawing-buffer pixels; adaptive
  * presets keep their existing screen-space triangle budget while scaling. */
@@ -52,11 +53,16 @@ export function createActorDetails(root:T.Group){
   const body=createDistanceBody(mesh,mesh.userData.bodyDistance);
   return body?[body]:[];
  });
+ if(root.userData.fieldUniform){
+  const field=fieldDistance(root,skins.map(({mesh})=>mesh));
+  if(field)bodies.push(field);
+ }
  if(bodies.length)distanceBodies.set(root,bodies);
  return {
   update(distance:number,height:number,fov:number,opticalScope=false){
    const pixelsPerMetre=height/(2*Math.tan(T.MathUtils.degToRad(fov/2))*Math.max(.1,distance));
    for(const body of bodies)body.update(pixelsPerMetre,opticalScope);
+   if(root.userData.fieldUniform)root.userData.projectedHeight=pixelsPerMetre*1.8;
    let hidden=0;
    for(const detail of details){
     const pixels=detail.radius*2*pixelsPerMetre;

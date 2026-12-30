@@ -1,12 +1,15 @@
 import type {MapId} from './world.ts';
 
 export const uniforms = {
+  'foundry-blue': {name:'Werkschutz · Stahlblau',detail:'Stahlblaue Arbeitsjacke, Lederhandschuhe und Stiefel.',color:'#456980',headgear:'none'},
+  'foundry-rust': {name:'Stoßtrupp · Rostrot',detail:'Rostbraune Arbeitsjacke, Lederhandschuhe und Stiefel.',color:'#a0472e',headgear:'none'},
   'task-olive': {name:'Spezialkräfte · Olive',detail:'Taktischer Helm, Schutzweste, Funkgerät und olivfarbene Einsatzbekleidung.',color:'#58684c',headgear:'helmet'},
   'task-sand': {name:'Spezialkräfte · Sand',detail:'Taktischer Helm, Schutzweste, Funkgerät und sandfarbene Einsatzbekleidung.',color:'#a09272',headgear:'helmet'},
   'de-panzer': {name:'Heer · Panzerbesatzung', detail:'Schwarze Panzerbekleidung, Feldmütze und rosa Waffenfarbe.', color:'#303135', headgear:'cap'},
   'de-greatcoat': {name:'Heer · Texturierter Mantel', detail:'Importiertes Mantelmodell mit Stofffalten, Koppel, Taschen und Handschuhen.', color:'#626858', headgear:'helmet'},
-  'de-field': {name:'Heer · Felduniform', detail:'Feldgraue Bekleidung, Stahlhelm und Lederkoppel.', color:'#626858', headgear:'helmet'},
-  'us-field': {name:'US Army · Felduniform', detail:'Olivfarbene Feldbekleidung, M1-Helm und Webausrüstung.', color:'#79785a', headgear:'helmet'},
+  'de-field': {name:'Heer · Feldmantel', detail:'Gekürzter Wollmantel, Stahlhelm, Schal und Lederkoppel.', color:'#626858', headgear:'helmet'},
+  'de-ss': {name:'Waffen-SS · Feldmantel', detail:'Deutsche Uniform mit Kragenspiegeln und Abzeichen am Stahlhelm.', color:'#626858', headgear:'helmet'},
+  'us-field': {name:'US Army · M1943', detail:'Olivfarbene Feldjacke, M1-Helm mit Tarnnetz und Gamaschenstiefel.', color:'#79785a', headgear:'helmet'},
   'fr-alpine': {name:'France · Chasseurs alpins', detail:'Dunkle Gebirgsbekleidung, große schwarze Tarte mit Jagdhorn.', color:'#303e50', headgear:'beret'},
   'fr-liberation': {name:'France · Ausrüstung 1944–45', detail:'US-geprägte khakifarbene Bekleidung mit französischer Tarte und Jagdhorn.', color:'#7a775c', headgear:'beret'},
   'kroenen': {name:'Bonus · Karl Ruprecht Kroenen',detail:'Maskierter Charakter aus Hellboy mit eigenem Bewegungsstil. Gleiche Spielwerte und Trefferzonen.',color:'#343536',headgear:'none'},
@@ -19,7 +22,8 @@ export const uniforms = {
 } as const;
 export type UniformId=keyof typeof uniforms;
 export function uniformOptions(team:'de'|'fr',map:MapId):UniformId[]{
-  const historical:UniformId[]=map==='storm'?[team==='de'?'task-olive':'task-sand']:team==='de'?['de-panzer','de-field','de-greatcoat']:map==='alpine'?['fr-alpine','fr-liberation']:['us-field'];
+  if(map==='foundry')return team==='de'?['foundry-blue','de-field','de-ss']:['foundry-rust','us-field'];
+  const historical:UniformId[]=map==='storm'?[team==='de'?'task-olive':'task-sand']:team==='de'?['de-panzer','de-field','de-ss','de-greatcoat']:map==='alpine'?['fr-alpine','fr-liberation']:['us-field'];
   if(map!=='storm')return [...historical,'kroenen'];
   return [...historical,'deadpool','harley','rocket','homer','leatherface','commander','kroenen'];
 }

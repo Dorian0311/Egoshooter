@@ -6,7 +6,7 @@ import {residentCast,residentName} from '../shared/residentProfiles';
 import type {MapId} from '../shared/world';
 
 export function createWanderers(scene:T.Scene,map:MapId){
- if(map==='storm'||map==='frontline')return {update(_time:number,_dt:number){},dispose(){}};
+ if(map==='storm'||map==='frontline'||map==='foundry')return {update(_time:number,_dt:number){},dispose(){}};
  const root=new T.Group();root.name='ambient-city-residents';scene.add(root);
  const people:{human:ReturnType<typeof createHuman>;player:ReturnType<typeof makePlayer>}[]=[];
  let disposed=false;

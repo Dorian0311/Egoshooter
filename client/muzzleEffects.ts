@@ -3,13 +3,14 @@ import {createCombatBillboards} from './combatBillboards';
 
 const particleCapacity=96;
 type ImpactSurface='metal'|'wood'|'stone'|'earth';
+type Bore='left'|'right'|'both';
 type Particle={
   position:T.Vector3;velocity:T.Vector3;size:number;life:number;total:number;
-  color:T.Color;flash:boolean;fresh:boolean;
+  color:T.Color;flash:boolean;fresh:boolean;local:boolean;
 };
 
 /** Short flashes, expanding smoke and tracers; bounded even with eight automatic weapons. */
-export function createMuzzleEffects(scene:T.Scene){
+export function createMuzzleEffects(scene:T.Scene,localTip?:()=>T.Vector3){
   const canvas=document.createElement('canvas');canvas.width=canvas.height=64;
   const ctx=canvas.getContext('2d')!;
   const gradient=ctx.createRadialGradient(32,32,0,32,32,32);
@@ -24,7 +25,7 @@ export function createMuzzleEffects(scene:T.Scene){
   const dust={wood:new T.Color('#b38a5b'),stone:new T.Color('#a7a8a0'),earth:new T.Color('#9b805c')};
   const free:Particle[]=Array.from({length:particleCapacity},()=>({
     position:new T.Vector3(),velocity:new T.Vector3(),size:0,life:0,total:0,
-    color:colors[0],flash:false,fresh:false,
+    color:colors[0],flash:false,fresh:false,local:false,
   }));
   const particles:Particle[]=[];
   const beamGeometry=new T.CylinderGeometry(1,1,1,6,1,true);
@@ -47,16 +48,19 @@ export function createMuzzleEffects(scene:T.Scene){
   const axis=new T.Vector3(0,1,0),offset=new T.Vector3();
   const beamDuration=.145;
   const light=new T.PointLight(0xffb64c,0,4,2);light.layers.enable(1);scene.add(light);let lightLife=0;
+  let localLight=false;
   function particle(flash:boolean,size:number,life:number,color:T.Color){
     const p=free.pop()??particles.shift()!;
-    p.flash=flash;p.fresh=true;p.life=life;p.total=life;p.size=size;p.color=color;
+    p.flash=flash;p.fresh=true;p.local=false;p.life=life;p.total=life;p.size=size;p.color=color;
     particles.push(p);return p;
   }
   return {
     group,texture,
-    emit(position:T.Vector3,direction:T.Vector3,end?:T.Vector3,surface?:ImpactSurface){
+    emit(position:T.Vector3,direction:T.Vector3,end?:T.Vector3,surface?:ImpactSurface,bore?:Bore,local=false){
+      const salvo=bore==='both';
       const length=end?offset.subVectors(end,position).length():0;
-      if(length>.08&&offset.dot(direction)>0){
+      // Spread shot has no single tracer. Reserve the beam for single projectiles.
+      if(!bore&&length>.08&&offset.dot(direction)>0){
         const beam=beams.find(entry=>entry.life<=0);
         if(beam){
           beam.life=beamDuration;
@@ -68,12 +72,31 @@ export function createMuzzleEffects(scene:T.Scene){
           beam.matrix.copy(beamPose.matrix);
         }
       }
-      for(let i=0;i<5;i++){
-        const flash=i<2;
-        const p=particle(flash,i===0?.25:i===1?.32:.06,flash?.085:.35+i*.065,colors[Math.min(i,2)]);
-        p.position.copy(position).addScaledVector(direction,i*.045);
-        p.velocity.copy(direction).multiplyScalar(flash?0:.5);
-        p.velocity.x+=(Math.random()-.5)*.12;p.velocity.y+=.16;
+      // Only the luminous cores track the moving viewmodel. Spent gas and
+      // detached powder continue from the original point in world space.
+      if(bore)offset.set(-direction.z,0,direction.x).normalize();
+      for(let barrel=0;barrel<(salvo?2:1);barrel++){
+        const side=bore==='right'||barrel===1?1:-1;
+        for(let i=0;i<5;i++){
+          const flash=i<2;
+          const size=flash?(bore?(i===0?.109:.222):(i===0?.25:.32)):.06;
+          const p=particle(flash,size,flash?(bore?.064:.085):.35+i*.065,colors[Math.min(i,2)]);
+          p.local=flash&&local&&!!localTip;
+          if(p.local)p.position.set(0,0,0);else p.position.copy(position);
+          p.position.addScaledVector(direction,i*(bore?.073:.045));
+          p.velocity.copy(direction).multiplyScalar(flash?0:.5);
+          if(bore){
+            p.position.addScaledVector(offset,side*(.0171+i*.012));
+            p.velocity.addScaledVector(offset,side*.13);
+          }
+          p.velocity.x+=(Math.random()-.5)*.12;p.velocity.y+=.16;
+        }
+        if(bore)for(let i=0;i<4;i++){
+          const p=particle(true,.012+.004*i,.065+i*.018,colors[i%2?3:4]);
+          p.position.copy(position).addScaledVector(direction,.09+.041*i).addScaledVector(offset,.0171*side);
+          p.velocity.copy(direction).multiplyScalar(3.1+i*.85).addScaledVector(offset,(.24+i*.22)*side);
+          p.velocity.y+=i%2?.54:-.42;
+        }
       }
       if(end&&surface){
         const metal=surface==='metal';
@@ -85,7 +108,7 @@ export function createMuzzleEffects(scene:T.Scene){
           p.velocity.set(spray,.16+n*(metal?.38:.25),spray*.67).addScaledVector(direction,metal?-1.43:-.52);
         }
       }
-      light.position.copy(position);light.intensity=2.5;lightLife=.055;
+      localLight=local;light.position.copy(position);light.intensity=salvo?3.7:2.5;lightLife=salvo?.064:.055;
     },
     update(dt:number){
       lightLife-=dt;if(lightLife<=0)light.intensity=0;
@@ -104,7 +127,8 @@ export function createMuzzleEffects(scene:T.Scene){
         tracerBatch.instanceMatrix.needsUpdate=true;
         beamOpacity.needsUpdate=true;
       }
-      let remaining=0;
+      let remaining=0,tip:T.Vector3|undefined;
+      if(localLight&&lightLife>0&&localTip){tip=localTip();light.position.copy(tip);}
       for(const p of particles){
         const fresh=p.fresh;p.fresh=false;
         if(!fresh){
@@ -114,7 +138,8 @@ export function createMuzzleEffects(scene:T.Scene){
           if(!p.flash)p.size+=dt*.24;
         }
         const batch=p.flash?flashBatch:smokeBatch;
-        batch.add(p.position,p.size,fresh?1:p.life/p.total*(p.flash?1:.24),p.color);
+        const point=p.local&&localTip?offset.addVectors(tip??=localTip(),p.position):p.position;
+        batch.add(point,p.size,p.life/p.total*(p.flash?1:.24),p.color);
         particles[remaining++]=p;
       }
       particles.length=remaining;

@@ -20,7 +20,8 @@ let gameFailure: Error | undefined;
 game.on("error", error => { gameFailure = error; });
 game.on("exit", code => { gameFailure = new Error(`Spielserver beendet (${code})`); });
 try {
-  const deadline = Date.now() + 20000;
+  // The server prepares navigation for every map before it opens the port.
+  const deadline = Date.now() + 120000;
   while (true) {
     if (gameFailure) throw gameFailure;
     try {

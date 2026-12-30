@@ -14,7 +14,8 @@ export function refineViewmodelGeometry(root:T.Object3D){
     if(p.getY(i)<bounds.min.y+.025)bottom=Math.max(bottom,radius);
    }
    if(!top||!bottom)return;
-   const geometry=new T.CylinderGeometry(top,bottom,height,24,32),positions=geometry.getAttribute('position');
+   const workSleeve=!!object.userData.workSleeve;
+   const geometry=new T.CylinderGeometry(top,bottom,height,workSleeve?48:24,workSleeve?80:32),positions=geometry.getAttribute('position');
    for(let i=0;i<positions.count;i++){
     const y=positions.getY(i),t=(y+height/2)/height;
     const angle=Math.atan2(positions.getZ(i),positions.getX(i));
@@ -24,8 +25,13 @@ export function refineViewmodelGeometry(root:T.Object3D){
     const seam=(at:number,width:number)=>Math.exp(-Math.pow((wrist-at)/width,2));
     const cuff=1+.075*seam(.025,.016)+.10*seam(.145,.019);
     const envelope=T.MathUtils.smoothstep(wrist,.15,.24)*(1-.64*wrist);
-    const folds=cuff+envelope*(.105*Math.sin(wrist*41+1.55*Math.sin(angle))
+    let folds=cuff+envelope*(.105*Math.sin(wrist*41+1.55*Math.sin(angle))
       +.053*Math.sin(wrist*68-angle*2)+.035*Math.cos(angle*3));
+    if(workSleeve){
+     const crease=.177+.026*Math.sin(angle*2.0+.45);
+     folds+=.04*seam(.095,.06)-.084*seam(crease,.016)+.12*seam(crease+.03,.031)
+      +.032*Math.sin(3*angle+5*wrist)+.045*seam(.46+.061*Math.cos(angle),.027);
+    }
     positions.setXYZ(i,positions.getX(i)*folds,y+(bounds.max.y+bounds.min.y)/2,positions.getZ(i)*.9*folds);
    }
    geometry.computeVertexNormals();object.geometry=geometry;source.dispose();

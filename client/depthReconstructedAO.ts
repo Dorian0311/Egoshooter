@@ -27,12 +27,29 @@ const reconstructNormal = /* glsl */ `
   vec3 normal = cross(axis[0], axis[1]);
   return dot(normal, normal) > 1e-15 ? normalize(normal) : normalize(-center);`;
 
-export function createDepthReconstructedMaterial(reference: ShaderMaterial) {
+function viewSpaceThresholds(source: ShaderMaterial) {
+  // The difference between two orthographic depths is their reversed
+  // view-Z difference divided by the clip span. Scale the thresholds once,
+  // outside the loop. Keep the same projected taps and strict inequalities.
+  if(source.defines.PERSPECTIVE_CAMERA!==1)return source.fragmentShader;
+  const shader=source.fragmentShader;
+  const init='float occlusion = 0.0;';
+  const start=shader.indexOf('float realDepth = getLinearDepth( samplePointUv );');
+  const end=shader.indexOf('if ( delta > minDistance && delta < maxDistance )',start);
+  if(!shader.includes(init)||start<0||end<=start)return shader;
+  return (shader.slice(0,start)+`
+    float delta = getViewZ(texture2D(tDepth,samplePointUv).x) - samplePoint.z;
+    `+shader.slice(end).replace('delta > minDistance && delta < maxDistance','delta > range.x && delta < range.y'))
+    .replace(init,init+'\n vec2 range = vec2(minDistance,maxDistance) * (cameraFar-cameraNear);');
+}
+
+export function createDepthReconstructedMaterial(reference: ShaderMaterial, compareInViewSpace=false) {
   const lookup = 'return unpackRGBToNormal( texture2D( tNormal, screenPosition ).xyz );';
   if (!reference.fragmentShader.includes(lookup)) return;
+  const fragment=compareInViewSpace?viewSpaceThresholds(reference):reference.fragmentShader;
   return new ShaderMaterial({
     defines: {...reference.defines}, uniforms: reference.uniforms, vertexShader: reference.vertexShader,
-    fragmentShader: reference.fragmentShader.replace(lookup, reconstructNormal), blending: reference.blending,
+    fragmentShader: fragment.replace(lookup, reconstructNormal), blending: reference.blending,
     depthTest: reference.depthTest, depthWrite: reference.depthWrite,
   });
 }

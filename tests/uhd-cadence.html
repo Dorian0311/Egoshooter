@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8"><title>Taktkontrolle ohne Spiel</title>
+<style>body{margin:0}canvas:not([hidden]){width:100vw;height:100vh;display:block}i{display:block;width:60px;height:60px;position:absolute;top:10px;background:#ae7954}</style>
+<i></i><canvas hidden></canvas>
+<script type="module">
+const box=document.querySelector('i'),canvas=document.querySelector('canvas');
+let mode=0,n=0,last=0,gl,gpu='',samples=[];
+function frame(now){
+ if(mode===0)box.style.transform='translateX('+n+'px)';
+ else{
+  gl.clearColor((n%123)/128,0.15,.45,1);
+  gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+ }
+ if(n>=45)samples.push(+(now-last).toFixed(2));
+ n++;last=now;
+ if(samples.length===120){
+  console.info('UHD_CADENCE '+JSON.stringify({name:['DOM','WebGL 1280 × 720','WebGL 3840 × 2160'][mode],gpu,times:samples,end:Date.now()}));
+  n=0;samples=[];
+  if(++mode===3)return;
+  if(mode===1){
+   canvas.hidden=false;
+   gl=canvas.getContext('webgl2',{alpha:false,antialias:false,powerPreference:'high-performance'});
+   if(!gl)throw Error('WebGL 2 ist nicht verfügbar');
+   const info=gl.getExtension('WEBGL_debug_renderer_info');
+   gpu=gl.getParameter(info?info.UNMASKED_RENDERER_WEBGL:gl.RENDERER);
+  }
+  canvas.width=mode===1?1280:3840;canvas.height=mode===1?720:2160;
+  if(gl.drawingBufferWidth!==canvas.width||gl.drawingBufferHeight!==canvas.height)throw Error('Unvollständiger WebGL-Puffer');
+  gl.viewport(0,0,canvas.width,canvas.height);
+ }
+ requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>

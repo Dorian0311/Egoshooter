@@ -38,6 +38,30 @@ test('a bot opens a closed building entrance through normal interaction before e
   assert.ok(g.state.interiors!.doors['door-0--1']||g.state.interiors!.doors['door-0-1'],'both doors stayed closed');assert.ok(entered,'bot never entered the building');
  }finally{bots.dispose();}
 });
+test('foundry control room handles both the hinge approach and the open door leaf',async()=>{
+ const nav=await createNavigation('foundry'),building=getWorld('foundry').buildings[4];
+ try{
+  for(const entering of [true,false]){
+   const game=new Game('LATCH',600000,'foundry',()=>.5,{kind:'solo',mode:'training'});
+   const human=game.add('a','Player'),bots=new Bots(game,nav);
+   game.operation.configureBots();for(const p of game.state.players)game.ready(p.id,true,1000);game.tick(4000);
+   const bot=game.state.players.find(p=>p.kind==='bot')!,doors=game.state.interiors!.doors;
+   Object.assign(human,{x:building.x-14,y:0,z:entering?building.z:8});
+   Object.assign(bot,{x:entering?-1.54:-2.45,y:0,z:entering?14.4:15.91,yaw:Math.PI});
+   doors['door-4--1']=doors['door-4-1']=!entering;
+   let reached=false;
+   for(let frame=1;frame<=150;frame++){
+    const {x,z,seq}=bot,now=4000+frame*1000/30;
+    bots.update(now);game.tick(now);
+    assert.ok(bot.seq>seq&&Math.hypot(bot.x-x,bot.z-z)<.22,'normal input and walking speed');
+    if(Math.abs(bot.x-building.x)<1.9&&(entering?bot.z>17:bot.z<14.5)){reached=true;break;}
+   }
+   assert.equal(doors['door-4--1'],true);
+   assert.ok(reached,entering?'stuck on hinge side':'stuck behind open panel');
+  }
+ }finally{nav.dispose();}
+});
+
 test('a bot follows a heard opponent onto an upper floor through the authored stairs',async()=>{
  const nav=await createNavigation('cologne'),g=new Game('STAIRQA',600000,'cologne',()=>.5,{kind:'solo',mode:'battle',battleStyle:'alone',enemies:1}),bots=new Bots(g,nav),building=getWorld('cologne').buildings.find(b=>b.upper)!;
  try{g.add('a','A');g.operation.configureBots();for(const p of g.state.players)g.ready(p.id,true,1000);g.tick(4000);const human=g.player('a')!,bot=g.state.players.find(p=>p.kind==='bot')!;

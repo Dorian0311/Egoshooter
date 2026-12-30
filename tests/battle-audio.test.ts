@@ -1,8 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {designSound,soundDurations,type SoundName} from '../client/battleSoundDesign';
-import {advanceFootstep,footstepMaterial,weaponSound} from '../client/battleAudio';
+import {advanceFootstep,footstepMaterial,takedownCue,weaponSound} from '../client/battleAudio';
 import type {World} from '../shared/world';
+import {weapons} from '../shared/weapons';
 
 test('all foley variations are finite, bounded, audible and click-free at both sample rates',()=>{
  for(const rate of [44100,48000])for(const name of Object.keys(soundDurations) as SoundName[])for(let variant=0;variant<4;variant++){
@@ -15,13 +16,34 @@ test('all foley variations are finite, bounded, audible and click-free at both s
  }
 });
 
+test('paired knife foley crosses each cue once and never plays a skipped or interrupted landing',()=>{
+ for(const rate of [15,30,60,120]){
+  const action={started:7000,cut:false},heard:string[]=[];
+  let prev=action.started;
+  for(let i=1;i<=rate*3;i++){
+   const now=action.started+i*1000/rate;
+   action.cut=now-action.started>=1260;
+   const cue=takedownCue(action,prev,now);
+   if(cue)heard.push(cue.name);
+   assert.equal(takedownCue(action,now,now),undefined);
+   prev=now;
+  }
+  assert.deepEqual(heard,['blade-draw','cloth-grip','swing','body','blade-draw']);
+ }
+ assert.equal(takedownCue({started:0},1820,1870),undefined);
+ assert.equal(takedownCue({started:0,cut:true},500,2130),undefined);
+ assert.equal(takedownCue({started:0,cut:true},2290,106),undefined);
+});
+
 test('weapon families and organic effects have different waveforms and variations',()=>{
  const names:SoundName[]=['rifle','pistol','smg','g36','flesh','sever','harvest','step-stone','step-earth','step-wood','step-metal'];
  const fingerprints=names.map(name=>Buffer.from(designSound(name,44100).buffer).toString('base64'));
  assert.equal(new Set(fingerprints).size,names.length);
  for(const name of names)assert.notDeepEqual(designSound(name,44100,0),designSound(name,44100,1));
  assert.ok(soundDurations.harvest>soundDurations.sever&&soundDurations.sever>soundDurations.flesh);
- for(const [id,name,family] of [[0,'Karabiner 98k','rifle'],[1,'Luger P08','pistol'],[2,'MP 40','smg'],[3,'G36','g36'],[4,'Kettensäge','saw'],[5,'Wurfstern','throw'],[6,'Körperteil','swing'],[7,'StG 44','g36'],[8,'Gewehr 43','rifle'],[9,'MG 42','g36'],[10,'MP 34','smg'],[11,'Walther P38','pistol'],[12,'FG 42','g36']] as const)assert.equal(weaponSound(id,name),family,name);
+ const expected=['rifle','pistol','smg','g36','saw','throw','swing','stg44','g43','mg42','mp34','p38','fg42','zf39','rocket','rc-engine','zf4','guss13','blade-draw'];
+ assert.deepEqual(weapons.map((weapon,i)=>weaponSound(i,weapon.name)),expected);
+ assert.equal(new Set(expected).size,weapons.length);
 });
 
 const actor={x:0,y:0,z:0,hp:100,grounded:true,crouching:false,sprinting:false};

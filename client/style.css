@@ -36,6 +36,14 @@
   outline: 2px solid #d1e69c;
   outline-offset: 3px;
 }
+/* The dedicated Windows player fits the entire 16:9 view into the display.
+   Keep the HUD and crosshair in the same coordinate system as the canvas. */
+.city-app.city-uhd {
+  --uhd-unit: round(down, min(6.25vw, 100vh / 9), 1px);
+  width: calc(16 * var(--uhd-unit));
+  height: calc(9 * var(--uhd-unit));
+  margin: auto;
+}
 .city-canvas {
   transform: translateZ(0);
   position: absolute;

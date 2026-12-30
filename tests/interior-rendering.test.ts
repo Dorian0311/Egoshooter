@@ -8,7 +8,52 @@ import {bakeShopLights} from '../client/shopLighting';
 import {createWeaponScene} from '../client/weaponScene';
 import {instanceStaticModel,batchStaticMeshes} from '../client/scenery';
 import {getWorld} from '../shared/world';
-import {initialInteriors,interiorFixtures} from '../shared/interiors';
+import {doorBox,initialInteriors,interiorFixtures} from '../shared/interiors';
+
+test('foundry door and handle instances follow each hinge and upload only changed states',()=>{
+ const previous=Object.getOwnPropertyDescriptor(globalThis,'document');
+ Object.defineProperty(globalThis,'document',{configurable:true,value:{createElement:()=>({getContext:()=>({fillRect(){},strokeRect(){},fillText(){}})})}});
+ const scene=new T.Scene(),world=getWorld('foundry');
+ try{
+  const interior=createInteriors(scene,world),state=initialInteriors(world);
+  const panels=scene.getObjectByName('mill-doors') as T.InstancedMesh;
+  const handles=scene.getObjectByName('mill-handles') as T.InstancedMesh;
+  const doors=interiorFixtures(world).filter(f=>f.type==='door');
+  assert.equal(doors.length,12);
+  for(const mesh of [panels,handles]){
+   assert.equal(mesh.count,doors.length);
+   assert.equal(mesh.castShadow,mesh===panels);
+   assert.equal(mesh.receiveShadow,mesh===panels);
+  }
+  const matrix=new T.Matrix4(),local=new T.Object3D();
+  for(let turn=0;turn<3;turn++){
+   for(const [i,d] of doors.entries())state.doors[d.id]=turn===0||turn===1&&i%2===0;
+   const version=panels.instanceMatrix.version;
+   interior.sync(state);interior.sync(state);
+   assert.equal(panels.instanceMatrix.version,version+Number(turn!==0));
+   for(const [i,d] of doors.entries()){
+    const open=state.doors[d.id],box=doorBox(d,open);
+    local.position.set(box.x,box.y,box.z);local.rotation.y=open?Math.PI/2:0;local.updateMatrix();
+    for(const mesh of [panels,handles]){
+     if(mesh===handles)local.matrix.multiply(new T.Matrix4().makeTranslation(1.4,0,.13));
+     mesh.getMatrixAt(i,matrix);
+     assert.deepEqual(matrix.elements,local.matrix.elements.map(Math.fround));
+     assert.ok(mesh.boundingSphere!.containsPoint(new T.Vector3().setFromMatrixPosition(matrix)));
+    }
+   }
+  }
+  state.lights['light-2']=false;interior.sync(state);
+  const lights=new Set<T.MeshStandardMaterial>();
+  scene.traverse(m=>{
+   if(m instanceof T.Mesh&&m.material instanceof T.MeshStandardMaterial&&m.material.emissive.getHex()===0xffc67d)lights.add(m.material);
+  });
+  assert.equal(lights.size,world.buildings.length);
+  assert.equal([...lights].filter(m=>m.emissiveIntensity===0).length,1);
+  interior.dispose();assert.equal(scene.children.length,0);
+ }finally{
+  if(previous)Object.defineProperty(globalThis,'document',previous);else Reflect.deleteProperty(globalThis,'document');
+ }
+});
 
 test('window debris uses one bounded instance batch, including after expiration',()=>{
  const root=new T.Group(),shards=createGlassShards(root);

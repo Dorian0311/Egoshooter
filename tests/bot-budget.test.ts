@@ -31,6 +31,23 @@ test('limited bot rays agree with the full obstacle scan after doors and glass c
  }
 });
 
+test('roundoff along a diagonal route never rejects a full speed bot input',()=>{
+ const game=new Game('AXIS',600000,'foundry',()=>.5,{kind:'solo',mode:'training',difficulty:'hard'});
+ game.add('human','Player');game.operation.configureBots();
+ for(const p of game.state.players)game.ready(p.id,true,1000);
+ game.tick(4000);
+ const bot=game.player('bot-0')!,seq=bot.seq;
+ Object.assign(bot,{x:0,y:0,z:0});
+ // Projecting this waypoint onto its own heading can yield 1.0000000000000002.
+ const nav:Navigation={sync(){},dispose(){},reachable(){return true;},path(_start,end){return [{x:1.1,y:0,z:4},end];}};
+ const bots=new Bots(game,nav);
+ try{
+  bots.update(4033);game.tick(4033);
+  assert.ok(bot.seq>seq,'bot input was dropped');
+  assert.ok(bot.x>0&&bot.z>0,'bot failed to advance');
+ }finally{bots.dispose();}
+});
+
 test('bot pathfinding spreads replans across simulation ticks without starving other bots',()=>{
  const game=new Game('BUDGET',600000,'storm',()=>.5,{kind:'solo',mode:'battle'});game.add('human','Player');game.operation.configureBots();for(const player of game.state.players)game.ready(player.id,true,1000);game.tick(4000);
  let calls=0;const reached=new Set<string>(),navigation={sync(){},dispose(){},reachable(){return true;},path(start:{x:number;y:number;z:number;id?:string},end:{x:number;y:number;z:number}){calls++;if(start.id)reached.add(start.id);return [{x:start.x,y:start.y,z:start.z},{...end}];}} as Navigation;

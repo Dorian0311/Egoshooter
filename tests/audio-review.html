@@ -1,5 +1,45 @@
-<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Soundstudio · Altstadt</title>
-<style>body{background:#141917;color:#e4e8df;font:16px system-ui;max-width:1000px;margin:50px auto;padding:0 24px}h1{font-size:40px;margin-bottom:8px}p{color:#b1bdb4}button,select,input{font:inherit}button,select{background:#26362f;color:#ecf2e5;border:1px solid #4f6559;border-radius:6px;padding:12px;cursor:pointer}button:hover{background:#3a5344}.controls{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin:30px 0}#sounds{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}small{color:#91aa9b}#status{display:block;margin:18px 0;color:#b6d39e}</style>
-<h1>Soundstudio</h1><p>Waffen, Schritte und Körperteilaktionen einzeln probehören. Die Lautstärke zunächst niedrig einstellen.</p>
-<div class="controls"><button id="start">Audio aktivieren</button><label>Lautstärke <input id="volume" type="range" min="0" max="1" step=".01" value=".5"></label><label>Position <select id="position"><option value="center">Direkt</option><option value="left">Links · 3 m</option><option value="right">Rechts · 3 m</option><option value="far">Entfernt · 30 m</option><option value="wall">Hinter einer Wand</option></select></label><button id="stop">Alles stoppen</button></div>
-<output id="status">Bereit zum Aktivieren</output><div id="sounds"></div><p><small>Originale prozedurale Effekte, vier Varianten je Effekt. Die Spielszene ergänzt Distanz, Raumdämpfung, Kadenz und Ereigniszuordnung.</small></p><script type="module" src="./audio-review.ts"></script></html>
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Soundstudio · Altstadt</title>
+<style>
+*{box-sizing:border-box}
+body{background:#121715;color:#e4e8df;font:16px/1.5 system-ui;max-width:1120px;margin:34px auto;padding:0 24px}
+h1{font-size:clamp(32px,5vw,46px);margin:0;letter-spacing:-.03em}
+h2{font-size:20px;margin:25px 0 12px}
+p{color:#b1bdb4;margin:4px 0 20px}
+button,select,input{font:inherit;accent-color:#e4c08a}
+button,select{background:#26362f;color:#ecf2e5;border:1px solid #4f6559;border-radius:6px;padding:10px 12px;cursor:pointer}
+button:hover,select:hover{background:#3a5344}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #e4c08a;outline-offset:2px}
+.controls{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+label{display:flex;align-items:center;gap:8px}
+#start{color:#101914;font-weight:650;background:#b6d39e}
+#score button[aria-pressed=true]{color:#1a1f19;background:#e4c08a;border-color:#e4c08a}
+#status{display:block;color:#e4c08a;font-size:15px;margin-top:12px;min-height:23px}
+#weapons,#sounds{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,455px),1fr));gap:8px 18px}
+#sounds{grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr))}
+.weapon{display:flex;gap:5px;flex-wrap:wrap;align-items:stretch}
+.weapon button:first-child{flex:1 0 160px;text-align:left;font-weight:550}
+.weapon button:not(:first-child){color:#e4c08a;background:#202623;border-color:#404b44;font-size:14px}
+.weapon button:not(:first-child):hover{background:#39433c}
+small{display:block;margin:20px 0;color:#91aa9b}
+@media(max-width:500px){body{padding:0 15px}.weapon button:first-child{flex-basis:100%}.weapon{margin-bottom:5px}}
+</style>
+<h1>Soundstudio</h1>
+<p>Wähle eine Waffe und vergleiche die Klänge. Starte mit niedriger Lautstärke.</p>
+<div class="controls">
+ <button id="start">Audio aktivieren</button>
+ <label>Lautstärke <input id="volume" type="range" min="0" max="1" step=".01" value=".35"></label>
+ <label>Position <select id="position"><option value="center">Direkt</option><option value="left">Links · 3 m</option><option value="right">Rechts · 3 m</option><option value="far">Entfernt · 30 m</option><option value="wall">Hinter einer Wand</option><option value="indoors">Im Gebäude</option></select></label>
+ <button id="stop">Alles stoppen</button>
+</div>
+<output id="status">Bereit zum Aktivieren</output>
+<h2>Kampfmusik</h2>
+<div class="controls" id="score"></div>
+<small>Wechsle die Intensität im laufenden Stück. Bei Schüssen tritt die Musik kurz zurück.</small>
+<h2>Waffen und Spezialausrüstung</h2><div id="weapons"></div>
+<small>Feuerstöße nutzen das Schussintervall der Waffe. Nachladen hörst du aus der eigenen Perspektive.</small>
+<h2>Umgebung, Treffer und Mechanik</h2><div id="sounds"></div>
+<script type="module" src="./audio-review.ts"></script>
+</html>

@@ -3,8 +3,11 @@ import {createGermanWeapon,germanWeaponNames,germanWeaponId} from './germanWeapo
 import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {surface} from './vendor/muster/surface';
 import {reloadEnvelope} from './viewmodel';
-import {applyHandMaterials} from './handMaterials';
+import {applyHandMaterials,sleeveColour} from './handMaterials';
+import type {MapId} from '../shared/world';
+import type {UniformId} from '../shared/uniforms';
 import {batchWeaponMeshes} from './batchWeaponMeshes';
+import {createShotgunViewReload} from './shotgunViewReload';
 import {createViewmodelArms} from './viewmodelArms';
 import {prepareRealisticWeapon,realisticWeapons,realisticWeaponUrl,type RealisticWeapon} from './realisticWeapons';
 
@@ -17,18 +20,20 @@ const sharedGripOffsets:Partial<Record<string,readonly [number,number,number,num
   p38:[-.010,-.085,0,0],fg42:[-.009,-.078,-.031,-.095],
   'gewehr43-zf4':[.038,-.085,-.033,-.052],
   'kar98k-zf39':[.024,-.087,-.037,-.063],
+  guss13:[.041,-.086,-.041,-.074],
 };
 
 /** Authored at real scale. The exported muzzle socket stays with the moving weapon. */
-export function createWeaponModels(parent:T.Group,warmup?:(model:T.Group)=>Promise<unknown>) {
+export function createWeaponModels(parent:T.Group,warmup?:(model:T.Group)=>Promise<unknown>,gloved=false) {
   const models=new Map<string,T.Group>();
+  const sleeves=new WeakMap<T.Group,T.MeshStandardMaterial>();
   const pending=new Set<string>();
   const failed=new Set<string>();
   let disposed=false, active:T.Group|undefined;
   const root=new T.Group(); parent.add(root);
   const muzzle=new T.Object3D(); root.add(muzzle);
   type MovingPart={object:T.Object3D;rest:T.Vector3;reach:T.Vector3;travel:T.Vector3;stowed?:T.Vector3};
-  type ReloadParts={support:MovingPart[];magazine?:MovingPart;action:MovingPart[]};
+  type ReloadParts={support:MovingPart[];magazine?:MovingPart;action:MovingPart[];breakOpen?:(progress:number,ammo:number)=>void};
   const actionName=/^(?:Gun_bolt_01|Magazine|P38_Mag_Mesh|Low_Magazin|mp34-magazine-assembly|mp34-bolt|bolt-handle|Bolt|g36[_ ]charging[_ ]handle|g36[_ ]30rd[_ ]magazine)$/i;
   const magazineName=/mag(?:azine|azin|_Mesh)/i;
   const movingParts=new Map<T.Group,ReloadParts>();
@@ -80,7 +85,8 @@ export function createWeaponModels(parent:T.Group,warmup?:(model:T.Group)=>Promi
           if(part){part.position.y+=offsets[slot];part.position.z+=offsets[slot+1];}
         }
       }
-      applyHandMaterials(model,name==='g36'?0x42473a:name==='kar98k'||name==='mp40'?0x292d30:0x62624b);
+      const {cloth}=applyHandMaterials(model,name==='g36'?0x42473a:name==='kar98k'||name==='mp40'?0x292d30:0x62624b,gloved);
+      if(gloved&&cloth)sleeves.set(model,cloth);
       const replacement=new Map<T.Material,T.Material>();
       model.traverse(o=>{if(!(o instanceof T.Mesh))return;o.castShadow=true;o.receiveShadow=true;if(o.geometry.getAttribute('_aedge'))o.geometry.setAttribute('aEdge',o.geometry.getAttribute('_aedge'));
         const convert=(m:T.Material)=>{
@@ -152,12 +158,13 @@ export function createWeaponModels(parent:T.Group,warmup?:(model:T.Group)=>Promi
           stowed:object.visible?undefined:toParent(new T.Vector3(0,-.42,-.10))};
       }
       const support:MovingPart[]=[];
-      for(const id of ['hand-l','view-sleeve-l']){
+      const motion=textured?.userData.shotgunMotion;
+      if(!motion)for(const id of ['hand-l','view-sleeve-l']){
         const object=model.getObjectByName(id);
         if(object&&(object.visible||magazine))support.push(part(object,reach,magazine?withdrawal:new T.Vector3(0,-.085,-.045)));
       }
       movingParts.set(model,{
-        support,
+        support,breakOpen:motion?createShotgunViewReload(model,motion):undefined,
         magazine:magazine&&part(magazine,new T.Vector3(),withdrawal),
         action:mechanisms.filter(object=>object!==magazine).filter(object=>{
           for(let parent=object.parent;parent&&parent!==model;parent=parent.parent)
@@ -176,7 +183,7 @@ export function createWeaponModels(parent:T.Group,warmup?:(model:T.Group)=>Promi
       const name=germanWeaponNames[index]??(index===4?null:index===3?'g36':index===1?'luger':index===0?'kar98k':'mp40');
       if(name)void load(name);
     }},
-    update(team:'de'|'fr',map:string,index:number){
+    update(team:'de'|'fr',map:MapId,index:number,uniform?:UniformId){
       // French weapon replacements remain separate; do not label a US mesh MAS-38.
       const name=germanWeaponNames[index]??(index===4?null:index===3?'g36':index===1?'luger':index===0?'kar98k':'mp40');
       if(name)void load(name);
@@ -186,6 +193,7 @@ export function createWeaponModels(parent:T.Group,warmup?:(model:T.Group)=>Promi
         active=next;
         if(active)root.add(active);
       }
+      if(gloved&&active)sleeves.get(active)?.color.set(sleeveColour(team,map,uniform));
       if(active){muzzle.position.fromArray(active.userData.muzzle);active.localToWorld(muzzle.position);root.worldToLocal(muzzle.position);}
       else muzzle.position.set(.24,-.18,index===1?-.96:index===2?-1:-1.32);
       return !!active;
@@ -194,7 +202,7 @@ export function createWeaponModels(parent:T.Group,warmup?:(model:T.Group)=>Promi
     muzzleLocal(){return muzzle.position.clone();},
     sightY(){return active?active.position.y+active.userData.sightY:muzzle.position.y+.05;},
     /** Pass zero outside reload; normalized server-timed progress during reload. */
-    animatePose(progress:number,aimBlend=0){
+    animatePose(progress:number,aimBlend=0,ammo=0){
       if(!active)return;
       const parts=movingParts.get(active);
       if(parts){
@@ -202,6 +210,7 @@ export function createWeaponModels(parent:T.Group,warmup?:(model:T.Group)=>Promi
         const grasp=ease(.05,.25)*(1-ease(.73,.92));
         const extraction=ease(.25,.46)*(1-ease(.55,.73));
         const cycle=ease(.72,.82)*(1-ease(.82,.95));
+        parts.breakOpen?.(progress,ammo);
         for(const part of parts.support){
           part.object.position.copy(part.rest).addScaledVector(part.reach,grasp)
             .addScaledVector(part.travel,parts.magazine?extraction:reloadEnvelope(progress));

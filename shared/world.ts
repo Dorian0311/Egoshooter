@@ -2,9 +2,9 @@ import {islandUnderpass} from './islandRoute';
 import {islandShops,shopParts,streetPoles} from './islandStreet';
 import {furnitureFor,furnitureColliders} from './interiors';
 import {terrainHeight} from './terrain';
-export type Box = {x:number;y:number;z:number;w:number;h:number;d:number;kind?:string};
+export type Box = {x:number;y:number;z:number;w:number;h:number;d:number;kind?:string;sweepX?:readonly [number,number]};
 export type Building={x:number;z:number;w:number;d:number;upper:boolean;name:string};
-export type MapId='cologne'|'alpine'|'storm'|'frontline';
+export type MapId='cologne'|'alpine'|'storm'|'frontline'|'foundry';
 export type World={id:MapId;name:string;subtitle:string;ally?:string;allyCode?:string;opponent:string;opponentCode:string;playArea?:{halfSize:number;radius?:number};buildings:Building[];boxes:Box[];spawns:{de:number[][];fr:number[][]}};
 const cologneBuildings:Building[]=[
 {x:-48,z:-34,w:18,d:16,upper:true,name:'AM DOMHOF'},
@@ -90,13 +90,32 @@ for(const [x,z,w,d]of [[-20,-16,6,1.2],[20,16,6,1.2],[-30,7,5,1.2],[30,-7,5,1.2]
 frontlineBoxes.push({x:60,y:1.45,z:-22,w:11,h:2.9,d:2.8,kind:'wagon'},{x:52,y:.58,z:-25.2,w:1.65,h:1.16,d:1.25,kind:'cover'},{x:0,y:1.45,z:12,w:11,h:2.9,d:3.1,kind:'wagon'},{x:23,y:1.25,z:-26,w:5.8,h:2.5,d:2.4,kind:'truck'});
 for(const [x,z]of [[-24,23],[24,-15],[-22,-34],[22,34]])frontlineBoxes.push({x,y:1.1,z,w:4.5,h:2.2,d:1.1,kind:'ruin'});
 for(const [x,z]of [[-11,-10],[13,9],[-16,19],[16,-20]])frontlineBoxes.push({x,y:.8,z,w:3,h:1.6,d:2,kind:'cover'});
+const foundryBuildings:Building[]=['SCHROTTLAGER','KOKEREI','FORMEREI','WERKZEUGBAU','LEITSTAND','WALZWERK'].map((name,i)=>({
+ name,x:(i%3-1)*24,z:i<3?-23:23,w:18,d:16,upper:false,
+}));
+const foundryBoxes=build(foundryBuildings);
+for(const side of [-1,1]){
+ foundryBoxes.push(
+  {x:side*37,y:5,z:0,w:1,h:10,d:75,kind:'millWall'},
+  {x:0,y:5,z:side*37,w:73,h:10,d:1,kind:'millWall'},
+  {x:0,y:.62,z:side*8,w:4,h:1.24,d:1.8,kind:'cover'},
+ );
+ for(const x of [-30,-18,-6,6,18,30]){
+  foundryBoxes.push({x,y:5,z:side*11.8,w:.8,h:10,d:.8,kind:'girder'});
+ }
+ for(const x of [-21,-8,8,21]){
+  const h=x*side>0?1.85:1.1;
+  foundryBoxes.push({x,y:h/2,z:side*4.5,w:2.2,h,d:3,kind:'cover'});
+ }
+}
 export const worlds:Record<MapId,World>={
+ foundry:{id:'foundry',name:'Massaker · Gießerei 13',subtitle:'Nahkampf · Fünf Angriffswellen · Starke Bluteffekte',ally:'Werkschutz',allyCode:'WEST',opponent:'Stoßtrupp',opponentCode:'OST',playArea:{halfSize:37},buildings:foundryBuildings,boxes:foundryBoxes,spawns:{de:[[-16,0],[-16,-8],[-16,8],[-24,0]],fr:[[16,0],[32,8],[32,-8],[0,24]]}},
  cologne:{id:'cologne',name:'Köln · Hohenzollernbrücke',subtitle:'Rheinübergang · März 1945 · historisch inspiriert',opponent:'USA',opponentCode:'US',buildings:cologneBuildings,boxes:bridgeBoxes,spawns:{de:[[-65,-19],[-65,-23],[-65,19],[-65,23]],fr:[[65,19],[65,23],[65,-19],[65,-23]]}},
  alpine:{id:'alpine',name:'Alpen · Roche-la-Croix',subtitle:'Ubaye · April 1945 · historisch inspiriert',opponent:'Frankreich',opponentCode:'FR',buildings:alpineBuildings,boxes:alpineBoxes,spawns:{de:[[-64,0],[-64,-8],[-64,8],[-60,16]],fr:[[64,0],[64,8],[64,-8],[60,-16]]}},
  storm:{id:'storm',name:'Sturmzone · Küstenwacht',subtitle:'Inselarena · Küstenwege · 14 begehbare Militärposten',ally:'Einheit Nord',allyCode:'NORD',opponent:'Einheit Süd',opponentCode:'SÜD',playArea:{halfSize:122,radius:122},buildings:stormBuildings,boxes:stormBoxes,spawns:{de:[[-65,0],[-65,-8],[-65,8],[-61,16]],fr:[[65,0],[65,8],[65,-8],[61,-16]]}},
  frontline:{id:'frontline',name:'Operation Abendrot',subtitle:'Güterviertel · 1944 · 16 begehbare Gebäude',opponent:'USA',opponentCode:'US',playArea:{halfSize:118},buildings:frontlineBuildings,boxes:frontlineBoxes,spawns:{de:[[-65,0],[-65,-8],[-65,8],[-61,16]],fr:[[65,0],[65,8],[65,-8],[61,-16]]}}
 };
-export const mapIds:MapId[]=['storm','frontline','cologne','alpine'];
+export const mapIds:MapId[]=['storm','frontline','cologne','alpine','foundry'];
 export function validMap(id:unknown):id is MapId{return typeof id==='string'&&mapIds.includes(id as MapId);}
 export function getWorld(id:MapId='cologne'){return worlds[id];}
 export function withinPlayArea(x:number,z:number,world:World=getWorld()){

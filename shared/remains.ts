@@ -1,23 +1,34 @@
 import {makePlayer,hitPlayer,type Game,type Player,type Team} from './game';
 import {armCount,eyePosition,freshInjuries,hasLost,isCrawling,limbBits,type BodyPart} from './injuries';
-import {getWorld,ground,withinPlayArea} from './world';
+import {getWorld,ground,withinPlayArea,type MapId} from './world';
 import {safeNear,type Point} from './operations';
 import type {UniformId} from './uniforms';
 import {rockSurface} from './rocks';
-import {fallbackSidearm,startingWeapon,weapons} from './weapons';
+import {fallbackSidearm,startingWeapon,weapons,KNIFE_ID} from './weapons';
 
 export type LooseBodyPart=Exclude<BodyPart,'body'>;
-export type Corpse=Point&{id:string;sourceId:string;sourceLife:number;name:string;uniform:UniformId;team:Team;kind:Player['kind'];yaw:number;pitch:number;crouching:boolean;createdAt:number;lost:number;carrierId:string|null;shield:number;harvesterId:string|null;harvestUntil:number;medicalUntil:number;tentId:string|null};
+export type Corpse=Point&{id:string;sourceId:string;sourceLife:number;name:string;uniform:UniformId;team:Team;kind:Player['kind'];yaw:number;pitch:number;crouching:boolean;prone?:boolean;createdAt:number;lost:number;abdomen?:Player['injuries']['abdomen'];carrierId:string|null;shield:number;harvesterId:string|null;harvestUntil:number;medicalUntil:number;tentId:string|null};
 export type BodyPartItem=Point&{id:string;corpseId:string|null;sourceId:string;sourceLife:number;name:string;uniform:UniformId;team:Team;kind:Player['kind'];part:LooseBodyPart;yaw:number;pitch:number;roll:number;vx:number;vy:number;vz:number;spinX:number;spinY:number;spinZ:number;state:'ground'|'flying'|'held';carrierId:string|null;throwerId:string|null;spawnedAt:number};
 export type AidTent=Point&{id:string;team:Team};
+export function initialAidTents(map:MapId):AidTent[]{
+ const world=getWorld(map);
+ return (['de','fr'] as const).map(team=>{
+  const [x,z]=world.spawns[team][0];
+  return {...safeNear(world,x+(team==='de'?5:-5),z+5),id:`aid-${team}`,team};
+ });
+}
 export const CORPSE_SHIELD=150,HARVEST_MS=3000,MEDICAL_MS=8000;
-export function corpseHeadPoint(c:Corpse):Point{return {x:c.x+Math.sin(c.yaw)*1.5,y:c.y+.22,z:c.z+Math.cos(c.yaw)*1.5};}
+export const proneOffset=1.05;
+export function corpseHeadPoint(c:Corpse):Point{
+ const offset=c.prone?proneOffset-1.6:1.5;
+ return {x:c.x+Math.sin(c.yaw)*offset,y:c.y+.22,z:c.z+Math.cos(c.yaw)*offset};
+}
 
 /** Shared item ownership, life identities and ballistics; visual detail never decides combat. */
 export class Remains {
  private fallingCorpses=new Map<string,number>();
  constructor(readonly game:Game){}
- reset(){this.fallingCorpses.clear();const s=this.game.state,w=getWorld(s.mapId);s.corpses=[];s.bodyParts=[];s.aidTents=(['de','fr'] as const).map(team=>{const spawn=w.spawns[team][0],point=safeNear(w,spawn[0]+(team==='de'?5:-5),spawn[1]+5);return {...point,id:`aid-${team}`,team};});}
+ reset(){this.fallingCorpses.clear();const s=this.game.state;s.corpses=[];s.bodyParts=[];s.aidTents=initialAidTents(s.mapId);}
  private id(p:Player){return `${this.game.state.matchId}:corpse:${p.id}:${p.life}`;}
  private point(p:Player){return {x:p.x-Math.sin(p.yaw)*.55,y:p.y+.2,z:p.z-Math.cos(p.yaw)*.55};}
  private corpse(id:string){return this.game.state.corpses.find(c=>c.id===id);}
@@ -25,16 +36,23 @@ export class Remains {
  private support(x:number,z:number,ceiling:number){const world=this.game.world();let y=ground(x,z,world);for(const box of world.boxes){if(Math.abs(x-box.x)>box.w/2+.075||Math.abs(z-box.z)>box.d/2+.075)continue;const top=box.kind==='rock'?rockSurface(box,x,z):box.y+box.h/2;if(top<=ceiling+.01)y=Math.max(y,top);}return y;}
  private releaseReservation(p:Player){if(p.treatment?.kind==='harvest'){const corpse=this.corpse(p.treatment.target);if(corpse?.harvesterId===p.id){corpse.harvesterId=null;corpse.harvestUntil=0;}}p.treatment=undefined;}
  release(p:Player){this.dropPart(p);this.dropCorpse(p);this.releaseReservation(p);}
- recordDeath(p:Player){
+ recordDeath(p:Player,prone=false){
   const s=this.game.state,id=this.id(p);this.dropPart(p);this.dropCorpse(p);this.releaseReservation(p);if(s.corpses.some(c=>c.id===id))return;
-  s.corpses.push({id,sourceId:p.id,sourceLife:p.life,name:p.name,uniform:p.uniform,team:p.team,kind:p.kind,x:p.x,y:p.y,z:p.z,yaw:p.yaw,pitch:p.pitch,crouching:p.crouching,createdAt:s.now,lost:p.injuries.lost,carrierId:null,shield:CORPSE_SHIELD,harvesterId:null,harvestUntil:0,medicalUntil:0,tentId:null});
+  s.corpses.push({id,sourceId:p.id,sourceLife:p.life,name:p.name,uniform:p.uniform,team:p.team,kind:p.kind,x:p.x,y:p.y,z:p.z,yaw:p.yaw,pitch:p.pitch,crouching:p.crouching,prone:prone||undefined,createdAt:s.now,lost:p.injuries.lost,abdomen:p.injuries.abdomen,carrierId:null,shield:CORPSE_SHIELD,harvesterId:null,harvestUntil:0,medicalUntil:0,tentId:null});
   if(p.y>this.support(p.x,p.z,p.y+.05)+.05)this.fallingCorpses.set(id,p.vy);
   for(const item of s.bodyParts)if(item.sourceId===p.id&&item.sourceLife===p.life)item.corpseId=id;
  }
  sever(p:Player,part:BodyPart,point:[number,number,number],source:string,weapon:number){
   if(part==='body')return;const s=this.game.state,id=`${s.matchId}:part:${p.id}:${p.life}:${part}`;if(s.bodyParts.some(q=>q.id===id))return;
   const attacker=this.game.operation.actor(source),dx=attacker?point[0]-attacker.x:Math.sin(p.yaw),dz=attacker?point[2]-attacker.z:Math.cos(p.yaw),length=Math.max(.001,Math.hypot(dx,dz)),force=weapon===4?2.8:4.2;
-  s.bodyParts.push({id,corpseId:s.corpses.some(c=>c.id===this.id(p))?this.id(p):null,sourceId:p.id,sourceLife:p.life,name:p.name,uniform:p.uniform,team:p.team,kind:p.kind,part,x:point[0],y:point[1],z:point[2],yaw:p.yaw,pitch:0,roll:0,vx:dx/length*force,vy:2.8,vz:dz/length*force,spinX:3.2,spinY:1.8,spinZ:part.startsWith('leg')?2.8:4.1,state:'flying',carrierId:null,throwerId:null,spawnedAt:s.now});
+  // Carry the animation's small sideways impulse into gravity. A melee
+  // release has no projectile impulse and starts at the head's centre.
+  const cut=weapon===KNIFE_ID&&part==='head',sin=Math.sin(p.yaw),cos=Math.cos(p.yaw);
+  s.bodyParts.push({id,corpseId:s.corpses.some(c=>c.id===this.id(p))?this.id(p):null,sourceId:p.id,sourceLife:p.life,
+   name:p.name,uniform:p.uniform,team:p.team,kind:p.kind,part,x:point[0],y:point[1]+(cut?.115:0),z:point[2],
+   yaw:p.yaw,pitch:0,roll:0,vx:cut?.31*cos-.86*sin:dx/length*force,vy:cut?.24:2.8,vz:cut?-.86*cos-.31*sin:dz/length*force,
+   spinX:cut?-2.5:3.2,spinY:cut?1.26:1.8,spinZ:cut?1.08:part.startsWith('leg')?2.8:4.1,
+   state:'flying',carrierId:null,throwerId:null,spawnedAt:s.now});
   if(armCount(p)<1){this.dropPart(p);this.dropCorpse(p);}
  }
  interact(p:Player,value:string):boolean|undefined{

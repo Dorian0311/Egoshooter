@@ -5,6 +5,25 @@ import * as T from 'three';
 import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {createViewmodel} from '../client/viewmodel';
 import {createViewmodelArms} from '../client/viewmodelArms';
+import {applyHandMaterials} from '../client/handMaterials';
+
+test('foundry jacket cuffs keep a continuous cloth finish and bend with both wrists',async()=>{
+ const bytes=await readFile('public/shooter/models/kar98k.glb');
+ const {scene}=await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),'');
+ const {skin,cloth}=applyHandMaterials(scene,0x496074,true);
+ const arms=createViewmodelArms(scene);
+ assert.equal(cloth?.customProgramCacheKey(),'foundry-twill');
+ arms.update(.75);
+ for(const side of ['l','r']){
+  const sleeve=scene.getObjectByName('view-sleeve-'+side) as T.Mesh;
+  assert.equal(sleeve.material,cloth);
+  const position=sleeve.geometry.getAttribute('position');
+  assert.equal(position.count,sleeve.geometry.morphAttributes.position[0].count);
+  assert.equal(sleeve.morphTargetInfluences![0],.75);
+  assert.ok(position.array.every(Number.isFinite));
+ }
+ skin?.dispose();cloth?.dispose();
+});
 
 test('authored trigger sleeves stay in front of the eye during ADS without detaching from the wrist',async()=>{
  for(const name of ['kar98k','mp40','m1-garand','thompson','viewmodel-hands']){

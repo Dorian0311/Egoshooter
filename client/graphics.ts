@@ -10,11 +10,21 @@ import {installDirectionalShadowCutoff} from './directionalShadowCutoff';
 import { WorldOcclusionPass } from './worldOcclusionPass';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
+import { UhdBloom } from './uhdBloom';
+import { TemporalUpscale } from './temporalUpscale';
+import {FoundryAir,frontToBack} from './foundryAir';
+import {supportsCloseCombat} from '../shared/combatMaps';
+import {centreSmaa} from './centreSmaa';
+import {millSurfaces} from './millSurfaces';
+import {millCrowd} from './millCrowd';
+import {millShadowRegion} from './millShadowRegion';
+import {millShadowTile} from './millShadowTile';
+import {foundryShadows} from './foundryShadows';
 import {skipRedundantSmaaClears} from './smaaClears';
 import {ShaderPass} from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import {fxaaOutputShader} from './fxaaOutput';
 import type {MapId} from '../shared/world';
-import { graphicsPresets, initialResolutionScale, renderPixelRatio, ResolutionGovernor, type GraphicsQuality } from './graphicsSettings.ts';
+import { detailQuality, graphicsPresets, initialResolutionScale, isUhd, renderPixelRatio, ResolutionGovernor, type GraphicsQuality } from './graphicsSettings.ts';
 import {createWeaponScene} from './weaponScene';
 import {createGpuTiming} from './gpuTiming';
 import {withBodyDistanceUpload} from './actorDetails';
@@ -49,14 +59,37 @@ export function createGraphics(renderer: T.WebGLRenderer, scene: T.Scene,
   const weaponPass=new WeaponPass(viewmodel.scene,weaponCamera);
   weaponPass.clear=false;weaponPass.clearDepth=true;
   const ao = new WorldOcclusionPass(scene, camera, 1, 1, 24);
+  const air=mapId==='foundry'?new FoundryAir(ao.copyMaterial):undefined;
+  const detailed=supportsCloseCombat(mapId);
+  const hallShadows=renderer.shadowMap.type===T.PCFSoftShadowMap?foundryShadows(scene,sun):undefined;
+  const hall=air&&scene.getObjectByName('Gießerei 13');
+  render.hallDepth=!!hall;
+  const surfaces=hall&&millSurfaces(hall);
+  function registerSkeletons(root:T.Object3D){
+    const unregister=render.skeletonUpdates.register(root),release=hallShadows?.registerCasters(root);
+    return ()=>{release?.();unregister();};
+  }
+  const crowd=hall&&millCrowd(scene,registerSkeletons);
+  // Outdoors we can reuse a tile only while the snapped light transform
+  // is unchanged. Never reuse a depth value across different projections.
+  const region=hallShadows&&millShadowRegion();
+  const tile=region&&millShadowTile(renderer,scene,sun,region);
+  const lastSun=new T.Matrix4();
+  let unchangedLight=0;
+  let stationary=false;
+  if(region)renderer.domElement.addEventListener('webglcontextrestored',region.reset);
+  if(detailed)renderer.setOpaqueSort(frontToBack);
+  let seconds=0;
   render.afterWorld = () => {
     rooms.afterWorld();
+    if(ao.enabled)air?.render(renderer,camera,sun,composer.readBuffer,seconds);
     if (ao.enabled) ao.worldRendered(renderer.info.render.frame);
   };
   ao.kernelRadius = .65;
   const bloom = new UnrealBloomPass(new T.Vector2(1, 1), .075, .3, 1.65);
   const smaa = new SMAAPass(1, 1);
-  skipRedundantSmaaClears(smaa);
+  const sparseWeights=centreSmaa(smaa);
+  skipRedundantSmaaClears(smaa,sparseWeights);
   // The edge detector writes two binary flags. RG8 stores both endpoints exactly;
   // the weights pass still uses the original linear filtering and half-float output.
   smaa.edgesRT.texture.format = T.RGFormat;
@@ -69,12 +102,19 @@ export function createGraphics(renderer: T.WebGLRenderer, scene: T.Scene,
    #include <colorspace_fragment>`);
   smaa.materialBlend.toneMapped=true;
   const fxaa=new ShaderPass(fxaaOutputShader);fxaa.material.toneMapped=true;
+  const uhdBloom=new UhdBloom();
+  uhdBloom.attach(smaa.materialBlend);
+  const resolveUhd=uhdBloom.output();
+  const temporal=new TemporalUpscale();
+  const resolveTemporal=temporal.output();
+  uhdBloom.attach(resolveTemporal.material);
   // Both AA passes write directly to the screen. Swapping here makes the next
   // world frame allocate a second full-size HDR target and depth attachment.
   fxaa.needsSwap=false;
   smaa.needsSwap=false;
   fxaa.setSize=(w:number,h:number)=>{fxaa.uniforms.resolution.value.set(1/Math.max(1,w),1/Math.max(1,h));};
-  const pipeline=[render,ao,weaponPass,bloom,fxaa,smaa];
+  const pipeline=[render,ao,weaponPass,bloom,uhdBloom,fxaa,smaa,resolveUhd,temporal,resolveTemporal];
+  const temporalPipeline=[render,ao,uhdBloom,temporal,weaponPass,resolveTemporal];
   // The composer receives physical pixels; changing viewport and DPR together must resize its targets only once.
   composer.setPixelRatio(1);
   let quality = initialQuality, width = 0, height = 0, ratio = 0;
@@ -121,33 +161,49 @@ export function createGraphics(renderer: T.WebGLRenderer, scene: T.Scene,
     const preset = graphicsPresets[quality];
     // Spend the automatic/performance shadow budget near the player. Spatial
     // world batches let the smaller light frustum actually reject distant work.
-    shadowExtent=preset.shadowExtent;
+    // At 51.2 texels/metre the entire 75 m square, including the corners
+    // oblique to the sun, fits a stationary atlas with the original density.
+    region?.reset();
+    tile?.reset();
+    unchangedLight=0;
+    stationary=!!air&&!!region&&quality==='uhd'&&renderer.capabilities.maxTextureSize>=6144;
+    shadowExtent=stationary?60:preset.shadowExtent;
     Object.assign(sun.shadow.camera,{left:-shadowExtent,right:shadowExtent,top:shadowExtent,bottom:-shadowExtent});
     sun.shadow.camera.updateProjectionMatrix();
-    const shadowSize = Math.min(preset.shadowSize, renderer.capabilities.maxTextureSize);
+    const shadowSize = stationary?6144:Math.min(preset.shadowSize, renderer.capabilities.maxTextureSize);
     if (sun.shadow.mapSize.x !== shadowSize) {
       sun.shadow.map?.dispose();
       sun.shadow.map = null;
       sun.shadow.mapSize.set(shadowSize, shadowSize);
     }
+    hallShadows?.resize(shadowSize);
     ao.enabled = preset.ao;
-    const depthNormals = quality === 'high' && !renderer.capabilities.logarithmicDepthBuffer &&
-      !renderer.capabilities.reverseDepthBuffer && ao.prepareWorldDepth();
+    const depthNormals = (quality==='high'||isUhd(quality)||detailed&&quality==='ultra') && !renderer.capabilities.logarithmicDepthBuffer &&
+      !renderer.capabilities.reverseDepthBuffer && ao.prepareWorldDepth(detailed,
+        detailed&&quality==='uhd'&&renderer.extensions.has('EXT_color_buffer_float'));
     setWorldDepthTexture(composer.readBuffer, depthNormals);
-    if (ao.enabled) ao.setNormalPrecision(quality === 'ultra');
-    bloom.enabled = preset.bloom;
+    if (ao.enabled) ao.setNormalPrecision(!depthNormals&&detailQuality(quality)==='ultra');
+    bloom.enabled = preset.bloom&&!isUhd(quality);
+    bloom.strength=mapId==='foundry'?.24:.075;
+    bloom.threshold=mapId==='foundry'?1.04:1.65;
+    uhdBloom.enabled=isUhd(quality);
+    temporal.enabled=resolveTemporal.enabled=quality==='temporal';
+    uhdBloom.threshold=bloom.threshold;
+    uhdBloom.setStrength(uhdBloom.enabled?bloom.strength:0);
+    resolveUhd.enabled=false;
     fxaa.enabled=preset.antialias==='fxaa';smaa.enabled=preset.antialias==='smaa';
     // EffectComposer.setSize also touches disabled passes. Only the active preset owns full-size buffers.
     for(const pass of composer.passes){
       if(pass!==weaponPass&&!pass.enabled)pass.setSize(1,1);
     }
-    composer.passes=pipeline.filter(pass=>pass===weaponPass||pass.enabled);
+    composer.passes=temporal.enabled?temporalPipeline:pipeline.filter(pass=>pass===weaponPass||pass.enabled);
     ratio=0;
 
   }
   setQuality(quality);
   function warmup(object:T.Object3D,weapon=false){
     if(weapon)viewmodel.sync();
+    if(object===scene)surfaces?.update();
     // Three chooses shader variants from the bound render target. Compile in
     // the same linear HDR target used by the world and viewmodel passes.
     const previous=renderer.getRenderTarget();
@@ -159,6 +215,7 @@ export function createGraphics(renderer: T.WebGLRenderer, scene: T.Scene,
   const woundOwner=acquireWoundMaterial();
   let woundUploaded=false;
   function warmupWorldDraw(actorRoots:readonly T.Group[]=[],actorsOnly=false,shaderProbe?:T.Mesh){
+    region?.reset();
     // compileAsync links colour programs. A tiny off-screen draw also
     // initializes vertex buffers, texture bindings and shadow depth programs.
     const target=composer.readBuffer,previous=renderer.getRenderTarget();
@@ -186,8 +243,7 @@ export function createGraphics(renderer: T.WebGLRenderer, scene: T.Scene,
         camera.updateWorldMatrix(true,false);
         wound.position.set(-1+1/target.width,-1+1/target.height,0).unproject(camera);
         camera.getWorldQuaternion(wound.quaternion);wound.rotateX(Math.PI/2);
-        // Bind the depth program without writing a synthetic caster into the cached sunlight map.
-        wound.geometry.setDrawRange(0,0);
+        wound.customDepthMaterial=woundOwner.uploadDepth();
         scene.add(wound);
       }
       // These shadow casters may arrive after the first shadow map or start outside its frustum.
@@ -228,7 +284,6 @@ export function createGraphics(renderer: T.WebGLRenderer, scene: T.Scene,
         }
       }finally{for(const restore of restoreDepth)restore();}
       withBodyDistanceUpload(actorRoots,()=>{
-        if(wound)wound.geometry.setDrawRange(0,Infinity);
         if(actorsOnly){
           if(wound)enableUpload(wound);
           if(shaderProbe)enableUpload(shaderProbe);
@@ -257,13 +312,22 @@ export function createGraphics(renderer: T.WebGLRenderer, scene: T.Scene,
   }
   return {
     setQuality,
-    registerWorldRig:render.skeletonUpdates.register,
+    resetHistory:()=>temporal.reset(),
+    registerWorldRig(root:T.Object3D){
+      const unregister=registerSkeletons(root),release=crowd?.register(root);
+      return ()=>{release?.();unregister();};
+    },
     setResolutionScaling(value:boolean){resolutionScaling=value;resetScale=true;},
     setTimingEnabled(value:boolean){timingEnabled=value;gpuTiming.reset();timingFrame=0;},
     frameState,
     warmup,warmupWorldDraw,
     weaponFov:()=>weaponCamera.fov,
-    stats:()=>({quality,antialias:fxaa.enabled?'fxaa':'smaa',aaPasses:Number(fxaa.enabled)+Number(smaa.enabled),scale:ratio/Math.max(.01,renderPixelRatio(quality,window.devicePixelRatio,width,height)),pixelRatio:ratio,gpuMs:gpuTiming.state.ms}),
+    stats:()=>({quality,shadowCache:region&&{unchangedLight,valid:region.valid,blocker:region.blocker,
+      revision:region.revision,fixed:region.fixed.size,moving:region.moving.length,tile:tile&&{...tile.stats}},
+      antialias:temporal.enabled?'temporal':resolveUhd.enabled?'ssaa':fxaa.enabled?'fxaa':'smaa',
+      aaPasses:Number(temporal.enabled)+Number(resolveUhd.enabled)+Number(fxaa.enabled)+Number(smaa.enabled),
+      worldWidth:composer.readBuffer.width,worldHeight:composer.readBuffer.height,
+      scale:ratio/Math.max(.01,renderPixelRatio(quality,window.devicePixelRatio,width,height)),pixelRatio:ratio,gpuMs:gpuTiming.state.ms}),
     render(dt: number,aimBlend=0,adaptive=true,cpuMs?:number,frameSeconds=dt,viewport?:{width:number;height:number},weaponVisible=true,occlusionFar=camera.far,skyOccluded=false) {
       const w = Math.max(1, viewport?.width??renderer.domElement.clientWidth);
       const h = Math.max(1, viewport?.height??renderer.domElement.clientHeight);
@@ -297,13 +361,23 @@ export function createGraphics(renderer: T.WebGLRenderer, scene: T.Scene,
       // Keep the image legible without cancelling adaptive scaling in
       // smaller windows. The HUD is still drawn at native resolution.
       const nextRatio = Math.max(Math.min(baseRatio*.8,540/h),baseRatio*scale);
+      // When the display resolves at least two samples per axis, the browser
+      // already downsamples the 4K colour buffer. Keep SMAA at native resolution.
+      const supersampled=quality==='uhd'&&nextRatio>=2*(window.devicePixelRatio||1);
+      if(supersampled!==resolveUhd.enabled){
+        resolveUhd.enabled=supersampled;smaa.enabled=!supersampled;
+        if(supersampled)smaa.setSize(1,1);
+        composer.passes=pipeline.filter(pass=>pass===weaponPass||pass.enabled);ratio=0;
+      }
       frameState.resized=w!==width||h!==height||ratio!==nextRatio;frameState.pixelRatio=nextRatio;
       if (w !== width || h !== height || ratio !== nextRatio) {
         width=w;height=h;ratio=nextRatio;
-        renderer.setDrawingBufferSize(w,h,ratio);
+        // Three floors both dimensions. Guard against 3839.999… at 16:9.
+        renderer.setDrawingBufferSize(w,h,isUhd(quality)?ratio+1e-12:ratio);
         camera.aspect=w/h;
         camera.updateProjectionMatrix();
-        composer.setSize(renderer.domElement.width,renderer.domElement.height);
+        const divisor=temporal.enabled?2:1;
+        composer.setSize(Math.ceil(renderer.domElement.width/divisor),Math.ceil(renderer.domElement.height/divisor));
         validateWorldDepthTexture(renderer, composer.readBuffer);
       }
       if(ao.enabled){
@@ -323,19 +397,24 @@ export function createGraphics(renderer: T.WebGLRenderer, scene: T.Scene,
       }
       // Snap in LIGHT space, not world space, so shadows remain stable while moving.
       if(cpuMs!==undefined&&Number.isFinite(cpuMs))frameCpuAverage+=(Math.min(50,cpuMs)-frameCpuAverage)*.1;
-      const updateShadow=sun.castShadow&&shadowCadence.update(dt,quality,quality==='performance'||quality==='auto'&&(scale<=.9||frameCpuAverage>13));
+      const updateShadow=sun.castShadow&&shadowCadence.update(dt,quality==='temporal'?quality:detailQuality(quality),quality==='performance'||quality==='auto'&&(scale<=.9||frameCpuAverage>13));
       frameState.shadowUpdated=updateShadow;
       if(updateShadow){
         const texel = shadowExtent * 2 / sun.shadow.mapSize.x;
-        shadowCenter.copy(camera.position).applyMatrix4(inverseRotation);
+        if(stationary)shadowCenter.set(0,0,0);
+        else shadowCenter.copy(camera.position).applyMatrix4(inverseRotation);
         shadowCenter.x = Math.round(shadowCenter.x / texel) * texel;
         shadowCenter.y = Math.round(shadowCenter.y / texel) * texel;
+        // Stabilize the light's origin along its axis too. Breathing and small
+        // recoil offsets otherwise invalidate the static depth on every frame.
+        if(quality==='uhd')shadowCenter.z=Math.round(shadowCenter.z/texel)*texel;
         shadowCenter.applyMatrix4(lightRotation);
         sun.target.position.copy(shadowCenter);
         sun.position.copy(shadowCenter).add(sunOffset);
         sun.target.updateMatrixWorld();
       }
       renderer.info.reset();
+      surfaces?.update();
       renderer.shadowMap.needsUpdate = updateShadow;
       weaponPass.enabled=weaponVisible;
       const fov=62-12*aimBlend;
@@ -351,18 +430,45 @@ export function createGraphics(renderer: T.WebGLRenderer, scene: T.Scene,
       if(timingEnabled&&adaptiveQuality&&adaptive&&currentTimingFrame%17===0)gpuTiming.begin();
       // These presets refresh the map on every frame, including the first view back outside.
       let restrictedTarget:T.WebGLRenderTarget|undefined;
-      if(quality==='high'||quality==='ultra'){
+      const before=scene.onBeforeRender;
+      if(quality==='high'||quality==='ultra'||quality==='uhd'){
         sun.updateWorldMatrix(true,false);
         sun.shadow.updateMatrices(sun);
         const full=lightFrustum.call(sun.shadow);
         // Cover biased receiver positions and every PCFSoft tap before restricting writes.
         const padding=Math.abs(sun.shadow.normalBias)+3*shadowExtent*2/sun.shadow.mapSize.x;
         const weaponReceiver=weaponVisible?weaponCamera:undefined;
-        clippedShadow=camera.far<shadowExtent
+        clippedShadow=stationary?full:camera.far<shadowExtent
           ?receiverFrustum(full,camera,weaponReceiver,padding)
           :worldReceiverFootprint(full,camera,weaponReceiver,padding,shadowExtent*2);
         const target=sun.shadow.map;
-        if(target&&!target.scissorTest){
+        if(quality==='uhd'&&!stationary&&region){
+          if(lastSun.equals(sun.shadow.matrix))unchangedLight++;
+          else{
+            if(unchangedLight>=3)region.reset();
+            unchangedLight=0;lastSun.copy(sun.shadow.matrix);
+          }
+        }
+        // Continue using the ordinary receiver footprint while moving.
+        // On the first stable frame the region tracker requests a full fill.
+        const reuse=stationary||(quality==='uhd'&&unchangedLight>=3);
+        if(reuse&&region&&target&&!target.scissorTest&&!renderer.xr.isPresenting){
+          // Wait for the final instance matrices. Shadow and colour share
+          // one pose, and the light still renders every simulation frame.
+          scene.onBeforeRender=function(...args){
+            before.apply(this,args);
+            if(restrictedTarget||!renderer.shadowMap.needsUpdate)return;
+            const tracked=region.update(scene,camera,full,sun.shadow.matrix,shadowExtent*2,target.width);
+            if(stationary||region.valid)clippedShadow=tracked;
+            if(!clippedShadow)return;
+            savedShadowScissor.copy(target.scissor);
+            setReceiverShadowScissor(target.scissor,full,clippedShadow,target.width,target.height,shadowExtent*2);
+            target.scissorTest=true;
+            restrictedTarget=target;
+            if(region.valid)tile?.begin(full);
+          };
+        }else if(target&&!target.scissorTest){
+          if(reuse)region?.reset();
           savedShadowScissor.copy(target.scissor);
           setReceiverShadowScissor(target.scissor,full,clippedShadow,target.width,target.height,shadowExtent*2);
           target.scissorTest=true;
@@ -374,10 +480,25 @@ export function createGraphics(renderer: T.WebGLRenderer, scene: T.Scene,
       try{
         const compactFreight=mapId==='frontline'&&quality==='performance';
         if((ao.enabled||compactFreight)&&!renderer.xr.isPresenting)
-          rooms.begin(camera,updateShadow?clippedShadow:undefined,quality==='high'||compactFreight);
+          rooms.begin(camera,updateShadow?clippedShadow:undefined,quality==='high'||isUhd(quality)||compactFreight);
         render.groupActorUpdates=true;
+        if(!renderer.xr.isPresenting&&!scene.overrideMaterial)crowd?.begin();
+        if(temporal.enabled){
+          temporal.begin(camera,composer.readBuffer,frameSeconds);
+          const uniforms=ao.ssaoMaterial.uniforms;
+          uniforms.cameraProjectionMatrix.value.copy(camera.projectionMatrix);
+          uniforms.cameraInverseProjectionMatrix.value.copy(camera.projectionMatrixInverse);
+        }
+        seconds+=dt;
         composer.render(dt);
+      }catch(error){
+        region?.reset();
+        throw error;
       }finally{
+        scene.onBeforeRender=before;
+        tile?.end();
+        crowd?.end();
+        temporal.end();
         render.groupActorUpdates=false;
         rooms.restore();
         if(skyOccluded)scene.background=sky;
@@ -387,6 +508,12 @@ export function createGraphics(renderer: T.WebGLRenderer, scene: T.Scene,
     },
     dispose() {
       woundOwner.release();
+      air?.dispose();
+      surfaces?.dispose();
+      crowd?.dispose();
+      tile?.dispose();
+      if(region)renderer.domElement.removeEventListener('webglcontextrestored',region.reset);
+      hallShadows?.dispose();
       sun.shadow.getFrustum=lightFrustum;
       for (const pass of pipeline) pass.dispose();
       // r170's SSAOPass.dispose omits these owned GPU resources.

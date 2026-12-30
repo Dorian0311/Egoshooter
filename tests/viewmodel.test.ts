@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Group,PerspectiveCamera,Vector3} from 'three';
+import {SHOTGUN_ID} from '../shared/weapons.ts';
 import {createViewmodel,reloadEnvelope,projectWeaponMuzzle,type ViewmodelInput} from '../client/viewmodel.ts';
 const input:ViewmodelInput={dt:1/60,now:0,weaponIndex:3,aim:false,yaw:0,pitch:0,moving:0,sprinting:false,grounded:true,reloadRemainingMs:0,reloadDurationMs:2600,muzzleY:-.17};
 
@@ -30,6 +31,42 @@ test('viewmodel settles to aim and recoil returns to rest across frame rates',()
   vm.dispose();assert.deepEqual(parent.position.toArray(),[0,0,0]);
  }
 });
+test('Guss 13 rises about the stock, rises less in sights and returns before a second shot',()=>{
+ for(const aim of [false,true]){
+  const peaks:number[]=[],sampled:number[]=[];
+  for(const rate of [30,60,120,144]){
+   const camera=new PerspectiveCamera(aim?50:62,16/9,.025,8);
+   const weapon=new Group(),vm=createViewmodel(weapon);
+   const next={...input,dt:1/rate,aim,weaponIndex:SHOTGUN_ID,muzzleY:-.177,sightY:-.149};
+   for(let f=0;f<rate*2;f++)vm.update(next);
+   const height=(z:number)=>weapon.localToWorld(new Vector3(.24,-.177,z)).project(camera).y*1080;
+   const muzzle=height(-1.202),breech=height(-.49);
+   vm.shot(SHOTGUN_ID);
+   let peak=0,peakFrame=0,receiver=0,min=0;
+   for(let f=1;f<=Math.ceil(rate*.61);f++){
+    vm.update(next);
+    const delta=height(-1.202)-muzzle;
+    if(delta>peak){peak=delta;peakFrame=f;}
+    if(f===rate/6)sampled.push(delta);
+    receiver=Math.max(receiver,Math.abs(height(-.49)-breech));
+    min=Math.min(min,delta);
+   }
+   peaks.push(peak);
+   assert.ok(peakFrame/rate>=.033&&peakFrame/rate<=.068);
+   assert.ok(aim?peak>95&&peak<115:peak>195&&peak<230);
+   assert.ok(receiver<peak*.53&&min<0&&min>-25);
+   assert.ok(Math.abs(height(-1.202)-muzzle)<.2);
+   vm.shot(SHOTGUN_ID);vm.update(next);
+   vm.update({...next,weaponIndex:0});vm.update({...next,dt:0});
+   assert.equal(vm.update({...next,dt:0}).recoil,0);
+   assert.equal(weapon.rotation.x,.25);
+   vm.dispose();
+  }
+  assert.ok(Math.max(...peaks)-Math.min(...peaks)<22);
+  assert.ok(Math.max(...sampled)-Math.min(...sampled)<.001);
+ }
+});
+
 test('yaw wrapping and frame stalls cannot produce large weapon jumps',()=>{
  const parent=new Group(),vm=createViewmodel(parent);
  vm.update({...input,yaw:Math.PI-.001});vm.update({...input,yaw:-Math.PI+.001,dt:5});

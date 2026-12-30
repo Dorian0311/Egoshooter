@@ -14,3 +14,8 @@
   pointer-events: none;
 }
 :has(> .city-driving) .rocket-count { visibility: hidden; }
+.city-app:has(> .city-takedown) > :is(
+  .city-crosshair, .city-hud, .city-score, .city-respawn, .personal-score,
+  .combat-feed, .operation-hud, .rocket-count, .loadout-hud, .sprint-meter,
+  .headshot-cinematic, .victim-confirmation, .damage-direction, .received-hits
+) { visibility: hidden; }

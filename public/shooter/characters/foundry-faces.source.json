@@ -1,0 +1,8 @@
+{
+  "asset": "foundry-faces.png",
+  "source": "OpenAI ImageGen (built-in)",
+  "sha256": "45c0cd0058e832ecee75cf32caaf8afe28a598b1b28d5a95054c15fa0870bb22",
+  "width": 2172,
+  "height": 724,
+  "prompt": "Photorealistic-natural game texture atlas, a single wide horizontal triptych of three tightly cropped frontal face scans, three equal-width panels flush side by side, no borders or text. Three distinct fictional adult male steelworkers wearing dark work shirts against middle gray. Left, age 38, fair warm skin, heavy brown brows, short brown beard and short brown hair. Center, age 29, medium brown olive skin, cropped black hair, faint stubble, broad nose. Right, age 56, pale weathered freckled skin, deep creases and short salt and pepper beard. Strict orthographic straight ahead at eye level, exactly centered in each third at identical scale, eyes on one line, ears visible, neutral face, lips closed. Fill height from hair to just below chin. Cross-polarized soft uniform diffuse lighting for an albedo map. Retain every pore, fine wrinkle, small blemish and individual whisker. No beauty retouching, headgear, shadows or stylization."
+}
